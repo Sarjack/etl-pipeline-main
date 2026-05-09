@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ETL Pipeline Dashboard</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+            background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+            color: #e4e4e4;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 30px;
+            padding: 20px;
+            background: rgba(255,255,255,0.05);
+            border-radius: 12px;
+        }
+        h1 {
+            font-size: 1.8rem;
+            color: #00d4ff;
+        }
+        .status-badge {
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 0.9rem;
+            font-weight: 600;
+        }
+        .status-connected {
+            background: rgba(0, 212, 255, 0.2);
+            color: #00d4ff;
+        }
+        .status-disconnected {
+            background: rgba(255, 71, 87, 0.2);
+            color: #ff4757;
+        }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+        .card {
+            background: rgba(255,255,255,0.05);
+            border-radius: 12px;
+            padding: 20px;
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        .card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+        .card-title {
+            font-size: 1rem;
+            color: #a4a4a4;
+        }
+        .card-value {
+            font-size: 2rem;
+            font-weight: 700;
+            color: #fff;
+        }
+        .card-value.success { color: #2ed573; }
+        .card-value.error { color: #ff4757; }
+        .card-value.info { color: #00d4ff; }
+        .pipeline-card {
+            grid-column: span 1;
+        }
+        .pipeline-status {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-top: 10px;
+        }
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            animation: pulse 2s infinite;
+        }
+        .status-dot.running { background: #2ed573; }
+        .status-dot.stopped { background: #ff4757; }
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+        .btn {
+            padding: 10px 20px;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            font-weight: 600;
+            transition: all 0.3s ease;
+        }
+        .btn-primary {
+            background: linear-gradient(135deg, #00d4ff, #0099cc);
+            color: #fff;
+        }
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 15px rgba(0, 212, 255, 0.4);
+        }
+        .btn-secondary {
+            background: rgba(255,255,255,0.1);
+            color: #e4e4e4;
+        }
+        .btn-secondary:hover {
+            background: rgba(255,255,255,0.2);
+        }
+        .actions {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .logs-container {
+            background: rgba(0,0,0,0.3);
+            border-radius: 8px;
+            padding: 15px;
+            max-height: 300px;
+            overflow-y: auto;
+            font-family: 'Monaco', 'Menlo', monospace;
+            font-size: 0.85rem;
+        }
+        .log-entry {
+            padding: 5px 0;
+            border-bottom: 1px solid rgba(255,255,255,0.05);
+        }
+        .log-time {
+            color: #666;
+            margin-right: 10px;
+        }
+        .log-info { color: #00d4ff; }
+        .log-success { color: #2ed573; }
+        .log-error { color: #ff4757; }
+        .log-warning { color: #ffa502; }
+        .metrics-table {
+            width: 100%;
+            border-collapse: collapse;
+        }
+        .metrics-table th, .metrics-table td {
+            padding: 10px;
+            text-align: left;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+        }
+        .metrics-table th {
+            color: #a4a4a4;
+            font-weight: 600;
+        }
+        .refresh-info {
+            font-size: 0.8rem;
+            color: #666;
+            margin-top: 10px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>ETL Pipeline Dashboard</h1>
+            <div>
+                <span id="dbStatus" class="status-badge status-disconnected">Database: Disconnected</span>
+                <span id="lastUpdate" class="refresh-info" style="margin-left: 15px;"></span>
+            </div>
+        </header>
+
+        <div class="actions" style="margin-bottom: 20px;">
+            <button class="btn btn-primary" onclick="runAllPipelines()">Run All Pipelines</button>
+            <button class="btn btn-secondary" onclick="runPipeline('user')">Run User Pipeline</button>
+            <button class="btn btn-secondary" onclick="runPipeline('transaction')">Run Transaction Pipeline</button>
+            <button class="btn btn-secondary" onclick="runPipeline('refund')">Run Refund Pipeline</button>
+            <button class="btn btn-secondary" onclick="refreshData()">Refresh</button>
+        </div>
+
+        <div class="grid">
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">Total Runs</span>
+                </div>
+                <div class="card-value info" id="totalRuns">0</div>
+            </div>
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">Successful Runs</span>
+                </div>
+                <div class="card-value success" id="successfulRuns">0</div>
+            </div>
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">Failed Runs</span>
+                </div>
+                <div class="card-value error" id="failedRuns">0</div>
+            </div>
+            <div class="card">
+                <div class="card-header">
+                    <span class="card-title">Records Processed</span>
+                </div>
+                <div class="card-value" id="totalRecords">0</div>
+            </div>
+        </div>
+
+        <div class="grid">
+            <div class="card pipeline-card">
+                <div class="card-header">
+                    <span class="card-title">User Pipeline</span>
+                </div>
+                <div class="pipeline-status">
+                    <span class="status-dot running" id="userStatus"></span>
+                    <span id="userLastRun">Last run: Never</span>
+                </div>
+                <div style="margin-top: 10px;">
+                    <small>Records: <span id="userRecords">0</span></small>
+                </div>
+            </div>
+            <div class="card pipeline-card">
+                <div class="card-header">
+                    <span class="card-title">Transaction Pipeline</span>
+                </div>
+                <div class="pipeline-status">
+                    <span class="status-dot running" id="transactionStatus"></span>
+                    <span id="transactionLastRun">Last run: Never</span>
+                </div>
+                <div style="margin-top: 10px;">
+                    <small>Records: <span id="transactionRecords">0</span></small>
+                </div>
+            </div>
+            <div class="card pipeline-card">
+                <div class="card-header">
+                    <span class="card-title">Refund Pipeline</span>
+                </div>
+                <div class="pipeline-status">
+                    <span class="status-dot running" id="refundStatus"></span>
+                    <span id="refundLastRun">Last run: Never</span>
+                </div>
+                <div style="margin-top: 10px;">
+                    <small>Records: <span id="refundRecords">0</span></small>
+                </div>
+            </div>
+        </div>
+
+        <div class="card" style="margin-top: 20px;">
+            <div class="card-header">
+                <span class="card-title">Pipeline Metrics</span>
+            </div>
+            <table class="metrics-table">
+                <thead>
+                    <tr>
+                        <th>Pipeline</th>
+                        <th>Total Runs</th>
+                        <th>Success</th>
+                        <th>Failed</th>
+                        <th>Avg Duration (s)</th>
+                    </tr>
+                </thead>
+                <tbody id="metricsBody">
+                    <tr><td colspan="5">Loading...</td></tr>
+                </tbody>
+            </table>
+        </div>
+
+        <div class="card" style="margin-top: 20px;">
+            <div class="card-header">
+                <span class="card-title">Recent Activity</span>
+            </div>
+            <div class="logs-container" id="logsContainer">
+                <div class="log-entry"><span class="log-info">Waiting for data...</span></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // Dynamic API URL - works for both local and production
+        const API_URL = window.location.origin;
+        let logs = [];
+
+        async function fetchStatus() {
+            try {
+                const response = await fetch(`${API_URL}/status`);
+                const data = await response.json();
+                
+                updateDbStatus(data.database_connected);
+                updatePipelineStatus(data.pipelines);
+                
+                return data;
+            } catch (error) {
+                console.error('Failed to fetch status:', error);
+                updateDbStatus(false);
+                addLog('error', 'Failed to connect to API');
+            }
+        }
+
+        async function fetchMetrics() {
+            try {
+                const response = await fetch(`${API_URL}/metrics`);
+                const data = await response.json();
+                
+                document.getElementById('totalRuns').textContent = data.total_runs;
+                document.getElementById('successfulRuns').textContent = data.successful_runs;
+                document.getElementById('failedRuns').textContent = data.failed_runs;
+                document.getElementById('totalRecords').textContent = data.total_records_processed;
+                
+                updateMetricsTable(data.pipeline_metrics);
+                
+                return data;
+            } catch (error) {
+                console.error('Failed to fetch metrics:', error);
+            }
+        }
+
+        async function runPipeline(pipeline) {
+            try {
+                addLog('info', `Starting ${pipeline} pipeline...`);
+                const response = await fetch(`${API_URL}/run-pipeline`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pipeline: pipeline, time_range_minutes: 5 })
+                });
+                const data = await response.json();
+                
+                if (data.success) {
+                    addLog('success', `${pipeline} pipeline completed successfully`);
+                } else {
+                    addLog('error', `${pipeline} pipeline failed`);
+                }
+                
+                refreshData();
+            } catch (error) {
+                addLog('error', `Failed to run ${pipeline} pipeline: ${error.message}`);
+            }
+        }
+
+        async function runAllPipelines() {
+            try {
+                addLog('info', 'Starting all pipelines...');
+                const response = await fetch(`${API_URL}/run-pipeline`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pipeline: 'all', time_range_minutes: 5 })
+                });
+                const data = await response.json();
+                
+                if (data.success) {
+                    addLog('success', `All pipelines completed. Processed ${data.total_records_processed} records`);
+                } else {
+                    addLog('warning', 'Some pipelines failed');
+                }
+                
+                refreshData();
+            } catch (error) {
+                addLog('error', 'Failed to run pipelines: ' + error.message);
+            }
+        }
+
+        function updateDbStatus(connected) {
+            const el = document.getElementById('dbStatus');
+            if (connected) {
+                el.textContent = 'Database: Connected';
+                el.className = 'status-badge status-connected';
+            } else {
+                el.textContent = 'Database: Disconnected';
+                el.className = 'status-badge status-disconnected';
+            }
+        }
+
+        function updatePipelineStatus(pipelines) {
+            for (const [name, data] of Object.entries(pipelines)) {
+                const statusEl = document.getElementById(`${name}Status`);
+                const lastRunEl = document.getElementById(`${name}LastRun`);
+                const recordsEl = document.getElementById(`${name}Records`);
+                
+                if (statusEl) {
+                    statusEl.className = data.last_run_end ? 'status-dot running' : 'status-dot stopped';
+                }
+                if (lastRunEl && data.last_run_end) {
+                    lastRunEl.textContent = `Last run: ${new Date(data.last_run_end).toLocaleTimeString()}`;
+                }
+                if (recordsEl) {
+                    recordsEl.textContent = data.records_processed || 0;
+                }
+            }
+        }
+
+        function updateMetricsTable(metrics) {
+            const tbody = document.getElementById('metricsBody');
+            tbody.innerHTML = '';
+            
+            for (const [name, data] of Object.entries(metrics)) {
+                const row = document.createElement('tr');
+                row.innerHTML = `
+                    <td>${name}</td>
+                    <td>${data.total_runs}</td>
+                    <td style="color: #2ed573">${data.successful_runs}</td>
+                    <td style="color: #ff4757">${data.failed_runs}</td>
+                    <td>${data.average_duration_seconds.toFixed(2)}</td>
+                `;
+                tbody.appendChild(row);
+            }
+        }
+
+        function addLog(type, message) {
+            const time = new Date().toLocaleTimeString();
+            logs.unshift({ type, message, time });
+            if (logs.length > 50) logs.pop();
+            
+            const container = document.getElementById('logsContainer');
+            container.innerHTML = logs.map(log => `
+                <div class="log-entry">
+                    <span class="log-time">${log.time}</span>
+                    <span class="log-${log.type}">${log.message}</span>
+                </div>
+            `).join('');
+        }
+
+        async function refreshData() {
+            await Promise.all([fetchStatus(), fetchMetrics()]);
+            document.getElementById('lastUpdate').textContent = `Last update: ${new Date().toLocaleTimeString()}`;
+        }
+
+        // Initial load
+        refreshData();
+        
+        // Auto-refresh every 30 seconds
+        setInterval(refreshData, 30000);
+    </script>
+</body>
+</html>

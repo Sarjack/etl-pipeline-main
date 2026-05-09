@@ -1,0 +1,82 @@
+version: '3.8'
+
+services:
+  # MySQL Database
+  mysql:
+    image: mysql:8.0
+    container_name: etl_mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: website
+    ports:
+      - "3306:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./website_dump.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - etl_network
+
+  # ETL Pipeline API
+  etl-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: etl_api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - DB_HOST=mysql
+      - DB_PORT=3306
+      - DB_USER=root
+      - DB_PASSWORD=${DB_PASSWORD:-rootpassword}
+      - DB_NAME=website
+      - API_HOST=0.0.0.0
+      - API_PORT=8000
+      - API_DEBUG=false
+      - LOG_LEVEL=INFO
+      - LOG_FORMAT=json
+    depends_on:
+      mysql:
+        condition: service_healthy
+    volumes:
+      - ./logs:/app/logs
+      - ./invalid_refund_request:/app/invalid_refund_request
+    networks:
+      - etl_network
+
+  # Optional: Data Generator (disabled by default)
+  # Uncomment to enable continuous data generation
+  # data-generator:
+  #   build:
+  #     context: .
+  #     dockerfile: Dockerfile
+  #   container_name: etl_data_generator
+  #   restart: unless-stopped
+  #   environment:
+  #     - DB_HOST=mysql
+  #     - DB_PORT=3306
+  #     - DB_USER=root
+  #     - DB_PASSWORD=${DB_PASSWORD:-rootpassword}
+  #     - DB_NAME=website
+  #     - GENERATE_DATA_ENABLED=true
+  #   depends_on:
+  #     mysql:
+  #       condition: service_healthy
+  #   command: ["python", "-m", "src.data_generator"]
+  #   networks:
+  #     - etl_network
+
+volumes:
+  mysql_data:
+    driver: local
+
+networks:
+  etl_network:
+    driver: bridge

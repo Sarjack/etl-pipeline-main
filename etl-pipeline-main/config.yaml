@@ -1,0 +1,42 @@
+# ETL Pipeline Configuration
+
+# Database Configuration
+database:
+  host: ${DB_HOST:localhost}
+  port: ${DB_PORT:3306}
+  user: ${DB_USER:root}
+  password: ${DB_PASSWORD:}
+  name: ${DB_NAME:website}
+  pool_size: 5
+
+# API Configuration
+api:
+  host: ${API_HOST:0.0.0.0}
+  port: ${API_PORT:8000}
+  debug: ${API_DEBUG:false}
+  workers: 4
+
+# Pipeline Configuration
+pipeline:
+  user:
+    interval_seconds: 30
+    time_range_minutes: 5
+  transaction:
+    interval_seconds: 60
+    time_range_minutes: 10
+  refund:
+    interval_seconds: 90
+    time_range_minutes: 30
+
+# Logging Configuration
+logging:
+  level: ${LOG_LEVEL:INFO}
+  format: ${LOG_FORMAT:json}
+  file: logs/pipeline.log
+
+# Data Generator Configuration
+data_generator:
+  enabled: ${GENERATE_DATA_ENABLED:false}
+  user_batch_size: 100
+  transaction_batch_size: 25
+  refund_batch_size: 10
