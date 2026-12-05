@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 from dataclasses import dataclass
-from typing import Optional
 from dotenv import load_dotenv
 
 # Project root: paths below are absolute so code works from any working

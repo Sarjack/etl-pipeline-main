@@ -1,0 +1,6 @@
+# CI lints for real errors only (pyflakes: undefined names, unused imports;
+# syntax errors), not style
+extend-exclude = ["venv", "analytics/target", "analytics/dbt_packages"]
+
+[lint]
+select = ["F", "E9"]
