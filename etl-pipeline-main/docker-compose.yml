@@ -1,82 +1,107 @@
-version: '3.8'
+# The whole demo on any OS with Docker:
+#
+#   docker compose up -d --build      # first start builds the image and loads 90 days of history
+#   docker compose ps                  # status
+#   docker compose down                # stop (data is kept in volumes)
+#   docker compose down -v             # stop and delete all data
+#
+# Dashboard: http://localhost:8000/dashboard   Dagster: http://localhost:3000
+# "Ask your data" uses Ollama running natively on your machine (see README).
+name: etl-demo
+
+x-app: &app
+  build: .
+  image: etl-pipeline:latest
+  environment: &app-env
+    DB_HOST: mysql
+    DB_PORT: "3306"
+    DB_USER: root
+    DB_PASSWORD: ${DB_PASSWORD:-etl-demo}
+    DB_NAME: website
+    API_HOST: 0.0.0.0
+    API_PORT: "8000"
+    LOG_LEVEL: INFO
+    LOG_FORMAT: json
+    # Times are stored as local times: set DEMO_TZ (e.g. Asia/Kolkata, Europe/Berlin)
+    # in a .env file next to this one so they match your clock. Default: UTC
+    TZ: ${DEMO_TZ:-UTC}
+    # Ollama on the host machine (Docker Desktop provides host.docker.internal;
+    # extra_hosts below adds it on Linux)
+    OLLAMA_URL: ${OLLAMA_URL_FROM_DOCKER:-http://host.docker.internal:11434}
+    OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5-coder:3b}
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  volumes:
+    - appdata:/app/var
+  restart: unless-stopped
 
 services:
-  # MySQL Database
   mysql:
-    image: mysql:8.0
-    container_name: etl_mysql
-    restart: unless-stopped
+    image: mariadb:11.4
     environment:
-      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD:-rootpassword}
-      MYSQL_DATABASE: website
-    ports:
-      - "3306:3306"
+      MARIADB_ROOT_PASSWORD: ${DB_PASSWORD:-etl-demo}
+      MARIADB_DATABASE: website
+      TZ: ${DEMO_TZ:-UTC}
     volumes:
-      - mysql_data:/var/lib/mysql
-      - ./website_dump.sql:/docker-entrypoint-initdb.d/init.sql
-    healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-    networks:
-      - etl_network
-
-  # ETL Pipeline API
-  etl-api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: etl_api
-    restart: unless-stopped
+      - mysql:/var/lib/mysql
+      # Creates the shop's source tables on first start (empty volume only)
+      - ./website_dump.sql:/docker-entrypoint-initdb.d/website_dump.sql:ro
     ports:
-      - "8000:8000"
-    environment:
-      - DB_HOST=mysql
-      - DB_PORT=3306
-      - DB_USER=root
-      - DB_PASSWORD=${DB_PASSWORD:-rootpassword}
-      - DB_NAME=website
-      - API_HOST=0.0.0.0
-      - API_PORT=8000
-      - API_DEBUG=false
-      - LOG_LEVEL=INFO
-      - LOG_FORMAT=json
+      # 3307 on the host, so it does not clash with a local MySQL on 3306
+      - "${MYSQL_HOST_PORT:-3307}:3306"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # One-off: loads the demo history into an empty database, then exits.
+  # On later starts it sees the data and does nothing.
+  seed:
+    <<: *app
+    command: ["python", "main.py", "demo-reset", "--if-empty"]
+    restart: "no"
     depends_on:
       mysql:
         condition: service_healthy
-    volumes:
-      - ./logs:/app/logs
-      - ./invalid_refund_request:/app/invalid_refund_request
-    networks:
-      - etl_network
 
-  # Optional: Data Generator (disabled by default)
-  # Uncomment to enable continuous data generation
-  # data-generator:
-  #   build:
-  #     context: .
-  #     dockerfile: Dockerfile
-  #   container_name: etl_data_generator
-  #   restart: unless-stopped
-  #   environment:
-  #     - DB_HOST=mysql
-  #     - DB_PORT=3306
-  #     - DB_USER=root
-  #     - DB_PASSWORD=${DB_PASSWORD:-rootpassword}
-  #     - DB_NAME=website
-  #     - GENERATE_DATA_ENABLED=true
-  #   depends_on:
-  #     mysql:
-  #       condition: service_healthy
-  #   command: ["python", "-m", "src.data_generator"]
-  #   networks:
-  #     - etl_network
+  api:
+    <<: *app
+    command: ["python", "main.py", "api"]
+    ports:
+      - "${API_HOST_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    depends_on:
+      mysql:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+
+  dagster:
+    <<: *app
+    # Copy the instance config from the image on every start (the volume keeps
+    # run history; a config change in the repo still takes effect)
+    command: ["sh", "-c", "cp dagster_home/dagster.yaml \"$$DAGSTER_HOME/dagster.yaml\" && exec dagster dev -m src.orchestration.definitions -h 0.0.0.0 -p 3000"]
+    ports:
+      - "${DAGSTER_HOST_PORT:-3000}:3000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3000/server_info')"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+    depends_on:
+      mysql:
+        condition: service_healthy
+      seed:
+        condition: service_completed_successfully
 
 volumes:
-  mysql_data:
-    driver: local
-
-networks:
-  etl_network:
-    driver: bridge
+  mysql:
+  appdata:

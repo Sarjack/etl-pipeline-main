@@ -59,9 +59,8 @@ etlpipeline-main/
 
 ### 1. Prerequisites
 
-- Python 3.11+
-- MySQL 8.0+
-- Docker *(optional)*
+- For the demo: Docker (see Local Demo), nothing else
+- For development: Python 3.12+ and MySQL 8+ or MariaDB 10.4+
 
 ### 2. Local Setup
 
@@ -131,27 +130,48 @@ python main.py ask "Which channel brings the most Prime members?"
 
 ## Local Demo
 
-One command starts everything on Windows with XAMPP: MySQL, the API and the dashboard.
-
-```powershell
-.\start_demo.ps1 -Reset   # start MySQL + API, load 90 days of history, open the dashboard
-.\start_demo.ps1          # start without touching the data
-.\start_demo.ps1 -WithDagster  # also start Dagster: schedules and run history
-.\reset_demo.ps1          # back to the known starting point
-.\stop_demo.ps1           # stop the API and Dagster (add -IncludeMySQL to stop MySQL too)
-```
-
-The scripts use `venv\` and XAMPP at `C:\xampp` (change with `-XamppPath`). The reset is the same as:
+The whole demo runs in Docker, the same way on Windows, macOS and Linux. You need [Docker Desktop](https://www.docker.com/products/docker-desktop/) (or Docker Engine with Compose on Linux).
 
 ```bash
-python main.py demo-reset --yes   # reset --yes + backfill + run all --full-refresh
-python main.py backfill --days 90 --seed 42   # history only (tables must be empty)
-python main.py reset --yes                    # empty all shop and pipeline tables
+docker compose up -d --build   # first start: builds the image, loads 90 days of history (~2 min)
+docker compose ps              # status of each service
+docker compose logs -f api     # follow a service's log
+docker compose down            # stop (data is kept)
+docker compose down -v         # stop and delete all data (next start loads fresh history)
 ```
+
+| Service | URL | What it is |
+|---------|-----|------------|
+| Dashboard | http://localhost:8000/dashboard | pipelines, refunds to review, "Ask your data" |
+| API docs | http://localhost:8000/docs | |
+| Dagster | http://localhost:3000 | schedules, asset graph, run history |
+| MySQL | `localhost:3307`, user `root`, password `etl-demo` | MariaDB 11.4 (3307 so it does not clash with a local MySQL) |
+
+What starts (`docker-compose.yml`, one image for all app services):
+
+- **mysql**: the shop database. `website_dump.sql` creates the source tables on first start.
+- **seed**: runs once. On an empty database it loads the demo history (`demo-reset`), runs the pipelines, builds the warehouse and trains the refund risk model, then exits. On later starts it sees the data and does nothing.
+- **api**: the API and dashboard.
+- **dagster**: schedules the pipelines and the warehouse build.
+
+App data (warehouse, model, rejected refunds, Dagster history) lives in the `appdata` volume, and the database in the `mysql` volume. "Ask your data" uses Ollama installed on your machine, not in Docker (see Ask Your Data).
+
+Commands run inside a container:
+
+```bash
+docker compose exec api python main.py demo-reset --yes                      # back to the known starting point
+docker compose exec api python main.py generate --users 20 --transactions 10 --refunds 3
+docker compose exec api python main.py run all
+docker compose exec api python main.py ask "Which brand sold the most units?"
+```
+
+Ports and the password can be changed with `API_HOST_PORT`, `DAGSTER_HOST_PORT`, `MYSQL_HOST_PORT` and `DB_PASSWORD` (environment variables or a `.env` file next to `docker-compose.yml`).
+
+**Without Docker** (development): follow Quick Start with your own MySQL or MariaDB, then use the same commands directly, e.g. `python main.py demo-reset --yes` and `python main.py api`. Dagster: see Orchestration.
 
 ### Generated history
 
-`backfill` writes about 90 days of shop history in a few seconds, from a fixed seed, so every reset gives the same data and patterns (counts can differ by a row or two because the history ends at the current minute). Patterns planted on purpose, for analytics and ML to find:
+`backfill` writes about 90 days of shop history in a few seconds, from a fixed seed, so every reset gives the same data and patterns (totals vary by a few percent with the date, because the history ends at the current minute and weekends fall on different days; the planted patterns are the same). Patterns planted on purpose, for analytics and ML to find:
 
 - **Growth:** signups grow from about 40 to 70 a day; purchases grow with the customer base
 - **Weekly and daily rhythm:** more signups (x1.25) and purchases (x1.5) at weekends; evening peak
@@ -248,12 +268,15 @@ The dashboard's **Ask your data** box answers questions in plain English, such a
 
 **Setup (once):**
 
-```powershell
-winget install --id Ollama.Ollama -e   # free, runs as a background service on port 11434
-ollama pull qwen2.5-coder:3b           # ~2 GB; fits a 4 GB GPU, also runs on CPU (slower)
+Install Ollama from https://ollama.com/download (Windows: `winget install --id Ollama.Ollama -e`, macOS: `brew install ollama`, Linux: the install script on that page). It runs as a background service on port 11434. Then:
+
+```bash
+ollama pull qwen2.5-coder:3b   # ~2 GB; fits a 4 GB GPU, also runs on CPU (slower)
 ```
 
-`start_demo.ps1` starts Ollama if needed and loads the model in the background. Without Ollama the box says how to start it, and the rest of the demo works.
+Ollama runs on your machine rather than in Docker, so it can use your GPU (Docker cannot use a Mac's GPU, and needs extra setup for NVIDIA). The containers reach it at `host.docker.internal:11434`. On Linux, make Ollama listen beyond localhost so containers can reach it: set `OLLAMA_HOST=0.0.0.0` for the Ollama service.
+
+The API loads the model in the background when it starts, so the first question is fast. Without Ollama the box says how to start it, and the rest of the demo works.
 
 ```bash
 python main.py ask "On which day were the most Samsung units sold?"
@@ -282,15 +305,11 @@ The miss is typical of small models: asked for the average revenue per day, it a
 
 [Dagster](https://dagster.io) runs the pipelines and the warehouse build on a schedule and keeps a history of every run.
 
-```powershell
-.\start_demo.ps1 -WithDagster    # MySQL + API + Dagster, opens http://127.0.0.1:3000
-```
+In Docker it is the `dagster` service: http://localhost:3000. Without Docker, from the project folder:
 
-Or by hand, from the project folder:
-
-```powershell
-$env:DAGSTER_HOME = "$PWD\dagster_home"
-venv\Scripts\dagster dev -m src.orchestration.definitions
+```bash
+export DAGSTER_HOME="$PWD/dagster_home"     # Windows PowerShell: $env:DAGSTER_HOME = "$PWD\dagster_home"
+dagster dev -m src.orchestration.definitions
 ```
 
 Everything is one graph of assets, from the shop's MySQL tables to the dbt marts:
@@ -318,16 +337,7 @@ The dashboard's "Run" buttons and `python main.py run` still work alongside Dags
 
 ## Docker Deployment
 
-```bash
-# Build and start all services
-docker-compose up -d --build
-
-# View logs
-docker-compose logs -f etl-api
-
-# Stop services
-docker-compose down
-```
+`docker-compose.yml` runs the full stack: MySQL (MariaDB), the API and dashboard, Dagster, and a one-off seed job. See Local Demo for the commands. It is set up for local demos (default password, `dagster dev`); for a real deployment, set `DB_PASSWORD`, put the API behind a proxy and run Dagster's webserver and daemon as separate services.
 
 ---
 

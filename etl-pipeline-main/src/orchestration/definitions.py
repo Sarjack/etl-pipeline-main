@@ -1,10 +1,9 @@
 """Dagster definitions: the pipelines, the warehouse load and the dbt models as
 one asset graph, with jobs and schedules.
 
-Start the UI from the project folder:
-    set DAGSTER_HOME=<project>\\dagster_home
-    venv\\Scripts\\dagster dev -m src.orchestration.definitions
-(start_demo.ps1 -WithDagster does this for you.)
+In Docker this is the `dagster` service (docker compose up). Without Docker,
+from the project folder, with DAGSTER_HOME set to its dagster_home folder:
+    dagster dev -m src.orchestration.definitions
 """
 import os
 import shutil
@@ -44,7 +43,7 @@ PIPELINES_TAG = {"etl": "pipelines"}
 
 # dbt runs as a subprocess: it reads the warehouse path from DUCKDB_PATH, and
 # must be found even when the virtual environment is not activated (e.g. when
-# start_demo.ps1 launches Dagster in the background)
+# Dagster is started with the venv's Python without activating the venv)
 os.environ["DUCKDB_PATH"] = config.warehouse.path
 _VENV_BIN = str(Path(sys.executable).parent)
 if _VENV_BIN not in os.environ.get("PATH", "").split(os.pathsep):

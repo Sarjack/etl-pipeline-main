@@ -70,4 +70,8 @@ analytics/target/
 analytics/logs/
 /warehouse/
 /generated/
-/dagster_home/
+/dagster_home/*
+!/dagster_home/dagster.yaml
+
+# Local runtime data (Docker keeps its own in a volume)
+invalid_refund_request/*.csv

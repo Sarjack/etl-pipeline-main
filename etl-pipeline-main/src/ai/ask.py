@@ -204,6 +204,19 @@ def ollama_status() -> Dict:
             "hint": None if ready else f"Download the model: ollama pull {config.ai.model}"}
 
 
+def preload_model() -> bool:
+    """Ask Ollama to load the model into memory; False if Ollama is not available."""
+    if not ollama_status()["model_ready"]:
+        return False
+    try:
+        requests.post(f"{config.ai.ollama_url}/api/generate",
+                      json={"model": config.ai.model, "keep_alive": "30m"},
+                      timeout=config.ai.timeout_seconds).raise_for_status()
+        return True
+    except requests.RequestException:
+        return False
+
+
 def build_messages(schema: str, today, first_day, last_day, question: str) -> List[Dict]:
     messages = [{"role": "system", "content": SYSTEM_PROMPT.format(
         schema=schema, today=today, first_day=first_day, last_day=last_day)}]
