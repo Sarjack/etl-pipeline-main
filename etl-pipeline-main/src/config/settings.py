@@ -24,11 +24,12 @@ BACKFILL_MANIFEST = str(DATA_DIR / "generated" / "backfill_manifest.json")
 
 @dataclass
 class DatabaseConfig:
-    """Database connection configuration."""
+    """Database connection configuration. Defaults: the Docker database
+    (docker compose up -d mysql)."""
     host: str = os.getenv("DB_HOST", "localhost")
-    port: int = int(os.getenv("DB_PORT", "3306"))
+    port: int = int(os.getenv("DB_PORT", "3307"))
     user: str = os.getenv("DB_USER", "root")
-    password: str = os.getenv("DB_PASSWORD", "")
+    password: str = os.getenv("DB_PASSWORD", "etl-demo")
     database: str = os.getenv("DB_NAME", "website")
     pool_name: str = "etl_pool"
     pool_size: int = 5
