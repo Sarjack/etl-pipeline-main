@@ -9,6 +9,7 @@ from mysql.connector import Error as MySQLError
 from src.utils.database import DatabaseConnection
 from src.utils.logger import setup_logger
 from src.utils.retry import retry
+from src.config.settings import PRODUCTS_CSV
 
 logger = setup_logger("data_generator")
 
@@ -72,7 +73,7 @@ class UserDataGenerator:
 class TransactionDataGenerator:
     """Generates realistic transaction data."""
 
-    def __init__(self, db: DatabaseConnection = None, products_table_path: str = "dataset/product_table.csv"):
+    def __init__(self, db: DatabaseConnection = None, products_table_path: str = PRODUCTS_CSV):
         self.db = db or DatabaseConnection()
         self._products: pd.DataFrame = None
         self._products_path = products_table_path

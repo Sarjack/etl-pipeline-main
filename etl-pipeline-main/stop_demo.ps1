@@ -1,16 +1,17 @@
 <#
 .SYNOPSIS
-    Stop the demo API. MySQL keeps running unless -IncludeMySQL is given,
-    because other XAMPP projects may use it.
+    Stop the demo API and Dagster. MySQL keeps running unless -IncludeMySQL is
+    given, because other XAMPP projects may use it.
 
 .EXAMPLE
-    .\stop_demo.ps1                # stop the API
-    .\stop_demo.ps1 -IncludeMySQL  # stop the API and MySQL
+    .\stop_demo.ps1                # stop the API and Dagster
+    .\stop_demo.ps1 -IncludeMySQL  # also stop MySQL
 #>
 param(
     [switch]$IncludeMySQL,
     [string]$XamppPath = "C:\xampp",
-    [int]$ApiPort = 8000
+    [int]$ApiPort = 8000,
+    [int]$DagsterPort = 3000
 )
 
 $ErrorActionPreference = "Stop"
@@ -23,6 +24,26 @@ if ($apiPids) {
 } else {
     Write-Host "API         not running"
 }
+
+# Dagster: stop the process tree started by start_demo.ps1 (webserver, daemon, code server)
+$pidFile = Join-Path $PSScriptRoot "logs\dagster.pid"
+$stopped = $false
+if (Test-Path $pidFile) {
+    $dagsterPid = (Get-Content $pidFile -Raw).Trim()
+    if ($dagsterPid -and (Get-Process -Id $dagsterPid -ErrorAction SilentlyContinue)) {
+        & taskkill.exe /PID $dagsterPid /T /F | Out-Null
+        $stopped = $true
+    }
+    Remove-Item $pidFile -Force
+}
+# Anything still listening on the Dagster port (e.g. started by hand)
+$dagsterPids = (Get-NetTCPConnection -LocalPort $DagsterPort -State Listen -ErrorAction SilentlyContinue).OwningProcess |
+    Select-Object -Unique
+foreach ($id in $dagsterPids) {
+    & taskkill.exe /PID $id /T /F | Out-Null
+    $stopped = $true
+}
+if ($stopped) { Write-Host "Dagster     stopped" } else { Write-Host "Dagster     not running" }
 
 if ($IncludeMySQL) {
     if (Get-NetTCPConnection -LocalPort 3306 -State Listen -ErrorAction SilentlyContinue) {

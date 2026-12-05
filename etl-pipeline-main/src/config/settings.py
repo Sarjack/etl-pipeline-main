@@ -5,8 +5,15 @@ from dataclasses import dataclass
 from typing import Optional
 from dotenv import load_dotenv
 
+# Project root: paths below are absolute so code works from any working
+# directory (e.g. Dagster runs each step in its own process)
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+PRODUCTS_CSV = str(PROJECT_ROOT / "dataset" / "product_table.csv")
+INVALID_REFUND_CSV = str(PROJECT_ROOT / "invalid_refund_request" / "invalid_refund_data.csv")
+BACKFILL_MANIFEST = str(PROJECT_ROOT / "generated" / "backfill_manifest.json")
+
 # Load .env file
-env_path = Path(__file__).parent.parent.parent / ".env"
+env_path = PROJECT_ROOT / ".env"
 load_dotenv(env_path)
 
 
@@ -56,7 +63,7 @@ class PipelineConfig:
 class WarehouseConfig:
     """DuckDB analytics warehouse configuration."""
     path: str = str(
-        (Path(__file__).resolve().parents[2] / os.getenv("WAREHOUSE_PATH", "warehouse/analytics.duckdb")).resolve()
+        (PROJECT_ROOT / os.getenv("WAREHOUSE_PATH", "warehouse/analytics.duckdb")).resolve()
     )
 
 

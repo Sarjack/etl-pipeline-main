@@ -67,3 +67,7 @@ invalid_refund_request/invalid_refund_data.csv
 
 # DuckDB analytics warehouse (generated)
 /warehouse/
+
+# Dagster run history and state (only the instance config is tracked)
+/dagster_home/*
+!/dagster_home/dagster.yaml

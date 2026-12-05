@@ -70,3 +70,4 @@ analytics/target/
 analytics/logs/
 /warehouse/
 /generated/
+/dagster_home/

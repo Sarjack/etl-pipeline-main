@@ -30,6 +30,8 @@ from typing import Dict, List, Optional
 
 import pandas as pd
 
+from src.config.settings import BACKFILL_MANIFEST
+
 SOURCE_SHARE = {
     "Instagram": 0.30, "Facebook": 0.25, "Organic": 0.20,
     "Email": 0.13, "LinkedIn": 0.08, "Not Available": 0.04,
@@ -326,7 +328,7 @@ def write_backfill(db, data: Backfill, chunk_size: int = 1000) -> Dict[str, int]
     return dict(data.manifest["counts"])
 
 
-def save_manifest(data: Backfill, path: str = "generated/backfill_manifest.json") -> Path:
+def save_manifest(data: Backfill, path: str = BACKFILL_MANIFEST) -> Path:
     """Write the manifest describing what was generated and planted."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)

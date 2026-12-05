@@ -1,0 +1,17 @@
+# Dagster instance settings, used when DAGSTER_HOME points to this folder
+# (start_demo.ps1 -WithDagster sets it). Run history is stored here too, so it
+# survives restarts; everything except this file is ignored by git.
+
+telemetry:
+  enabled: false
+
+concurrency:
+  runs:
+    # Runs with the same tag key queue instead of overlapping:
+    # duckdb: DuckDB allows one writer (warehouse_job, refresh_all_job)
+    # etl: one pipelines run at a time (pipelines_job, refresh_all_job)
+    tag_concurrency_limits:
+      - key: duckdb
+        limit: 1
+      - key: etl
+        limit: 1

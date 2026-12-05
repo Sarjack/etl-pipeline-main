@@ -5,6 +5,7 @@ from pathlib import Path
 from mysql.connector import Error as MySQLError
 from src.pipeline.base import BucketedPipeline
 from src.utils.retry import retry
+from src.config.settings import PRODUCTS_CSV
 
 METRIC_COLUMNS = ["bucket_start", "bucket_end", "dimension", "dimension_value", "units", "revenue"]
 
@@ -18,7 +19,7 @@ class TransactionPipeline(BucketedPipeline):
     def __init__(self, db=None, products_table_path: str = None, bucket_minutes: int = None):
         super().__init__("transaction", db, bucket_minutes)
         self._products_table: pd.DataFrame = None
-        self._products_table_path = products_table_path or "dataset/product_table.csv"
+        self._products_table_path = products_table_path or PRODUCTS_CSV
 
     @property
     def products_table(self) -> pd.DataFrame:

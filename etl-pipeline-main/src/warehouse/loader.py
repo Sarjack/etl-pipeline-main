@@ -11,6 +11,8 @@ from typing import Callable, Dict, List
 import duckdb
 import pandas as pd
 
+from src.config.settings import INVALID_REFUND_CSV, PRODUCTS_CSV
+
 # (raw table, columns with DuckDB types, MySQL query or None for file sources)
 MYSQL_TABLES = [
     ("users",
@@ -71,8 +73,8 @@ def _read_csv(path: Path, columns: List[tuple]) -> pd.DataFrame:
 def load_warehouse(
     fetch_rows: Callable[[str], list],
     warehouse_path: str,
-    products_csv: str = "dataset/product_table.csv",
-    rejected_csv: str = "invalid_refund_request/invalid_refund_data.csv",
+    products_csv: str = PRODUCTS_CSV,
+    rejected_csv: str = INVALID_REFUND_CSV,
 ) -> Dict[str, int]:
     """Replace the warehouse's raw schema with a fresh copy of all sources.
 
