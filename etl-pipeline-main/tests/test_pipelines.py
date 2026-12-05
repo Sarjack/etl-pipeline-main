@@ -169,6 +169,86 @@ class TestRefundPipeline:
         assert len(valid) == 1
         assert len(invalid) == 0
 
+    def test_transform_rejects_duplicate_tickets_in_same_batch(self, pipeline):
+        """Only the earliest ticket per transaction is accepted within one run."""
+        now = datetime.now()
+        data = {
+            "transactions": pd.DataFrame([
+                {"transaction_id": "T1", "user_id": "U1", "price": 100},
+                {"transaction_id": "T2", "user_id": "U2", "price": 200},
+            ]),
+            "refunds": pd.DataFrame([
+                {"ticket_id": "TK2", "transaction_id": "T1", "transaction_amount": 100,
+                 "ticket_raise_time": now},
+                {"ticket_id": "TK1", "transaction_id": "T1", "transaction_amount": 100,
+                 "ticket_raise_time": now - timedelta(minutes=2)},
+                {"ticket_id": "TK3", "transaction_id": "T2", "transaction_amount": 200,
+                 "ticket_raise_time": now},
+            ]),
+            "valid_refund_ids": []
+        }
+
+        valid, invalid = pipeline.transform(data, now, now)
+
+        assert sorted(valid["ticket_id"]) == ["TK1", "TK3"]
+        assert list(invalid["ticket_id"]) == ["TK2"]
+        assert list(invalid["refund_reject_reason"]) == ["Duplicate Refund Request"]
+
+    def test_transform_skips_tickets_already_decided(self, pipeline):
+        """Tickets handled by an earlier run are neither accepted nor rejected again."""
+        now = datetime.now()
+        data = {
+            "transactions": pd.DataFrame([
+                {"transaction_id": "T1", "user_id": "U1", "price": 100},
+                {"transaction_id": "T2", "user_id": "U2", "price": 200},
+            ]),
+            "refunds": pd.DataFrame([
+                {"ticket_id": "TK1", "transaction_id": "T1", "transaction_amount": 100,
+                 "ticket_raise_time": now},  # accepted in an earlier run
+                {"ticket_id": "TK9", "transaction_id": "BAD", "transaction_amount": 5,
+                 "ticket_raise_time": now},  # rejected in an earlier run
+                {"ticket_id": "TK2", "transaction_id": "T2", "transaction_amount": 200,
+                 "ticket_raise_time": now},  # new
+            ]),
+            "valid_refund_ids": ["T1"],
+            "processed_ticket_ids": {"TK1", "TK9"},
+        }
+
+        valid, invalid = pipeline.transform(data, now, now)
+
+        assert list(valid["ticket_id"]) == ["TK2"]
+        assert invalid.empty
+
+    def test_extract_collects_processed_ticket_ids(self, pipeline, mock_db):
+        """Accepted tickets come from valid_refund, rejected ones from the CSV."""
+        pd.DataFrame([
+            {"ticket_id": "TK9", "transaction_id": "BAD", "refund_reject_reason": "x"}
+        ]).to_csv(pipeline._invalid_refund_path, index=False)
+
+        def fake_query(query, **kwargs):
+            if "FROM valid_refund" in query:
+                return [{"ticket_id": "TK1", "transaction_id": "T1"}]
+            return []
+        mock_db.execute_query.side_effect = fake_query
+
+        end = datetime.now()
+        result = pipeline.extract(end - timedelta(minutes=10), end)
+
+        assert result["processed_ticket_ids"] == {"TK1", "TK9"}
+        assert result["valid_refund_ids"] == ["T1"]
+
+    def test_extract_uses_given_refund_window(self, pipeline, mock_db):
+        """Refund requests are queried for exactly [start_time, end_time]."""
+        end = datetime.now()
+        start = end - timedelta(minutes=10)
+
+        pipeline.extract(start, end)
+
+        refund_call = next(
+            c for c in mock_db.execute_query.call_args_list if "refund_detail" in c.args[0]
+        )
+        assert refund_call.kwargs["params"] == (start, end)
+
 
 class TestBasePipeline:
     """Tests for BasePipeline abstract class."""
