@@ -1,5 +1,7 @@
 # E-commerce Data Platform
 
+[![CI](https://github.com/Sarjack/etl-pipeline-main/actions/workflows/ci.yml/badge.svg)](https://github.com/Sarjack/etl-pipeline-main/actions/workflows/ci.yml)
+
 A small but complete data platform for an online shop, from raw tables to answers:
 
 - **Incremental ETL pipelines** turn the shop's MySQL tables into signup, sales and refund metrics.
@@ -223,12 +225,16 @@ export DAGSTER_HOME="$PWD/dagster_home"   # Windows PowerShell: $env:DAGSTER_HOM
 dagster dev -m src.orchestration.definitions
 ```
 
-Tests (no database needed):
+### Tests and CI
 
 ```bash
-pip install pytest
-pytest tests/
+pip install -r requirements-dev.txt
+ruff check .                     # lint (real errors only, see ruff.toml)
+pytest tests/                    # 78 tests, no database needed; includes a dbt build with all data tests
+python scripts/smoke_test.py     # against the running Docker stack: API, dashboard, model, a full Dagster run
 ```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs all three on every pull request and push to `main`: lint and tests in one job; in the other, it builds the image, starts the whole stack with `docker compose up` exactly as above, and runs the smoke test.
 
 ---
 
@@ -320,6 +326,7 @@ etl-pipeline-main/
 ├── dagster_home/            # Dagster instance config
 ├── dataset/                 # product catalogue
 ├── tests/                   # pytest suite
+├── scripts/smoke_test.py    # checks the running Docker stack
 ├── website_dump.sql         # shop database schema
 ├── Dockerfile
 └── docker-compose.yml
