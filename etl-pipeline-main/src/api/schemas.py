@@ -28,10 +28,14 @@ class RunPipelineRequest(BaseModel):
         description="Pipeline to run (user, transaction, refund, or all)"
     )
     time_range_minutes: Optional[int] = Field(
-        default=5,
+        default=None,
         ge=1,
         le=1440,
-        description="Time range in minutes to process"
+        description="Reprocess this many minutes back. Omit to continue from the last run"
+    )
+    full_refresh: bool = Field(
+        default=False,
+        description="Reprocess everything from the oldest source record"
     )
     async_mode: bool = Field(
         default=False,
@@ -47,6 +51,9 @@ class PipelineResult(BaseModel):
     start_time: Optional[str] = None
     end_time: Optional[str] = None
     duration_seconds: Optional[float] = None
+    window_start: Optional[str] = None
+    window_end: Optional[str] = None
+    watermark: Optional[str] = None
     error: Optional[str] = None
 
 

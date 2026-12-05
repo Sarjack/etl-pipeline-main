@@ -48,6 +48,8 @@ class PipelineConfig:
     user_interval_seconds: int = int(os.getenv("PIPELINE_USER_INTERVAL_SECONDS", "30"))
     transaction_interval_seconds: int = int(os.getenv("PIPELINE_TRANSACTION_INTERVAL_SECONDS", "60"))
     refund_interval_seconds: int = int(os.getenv("PIPELINE_REFUND_INTERVAL_SECONDS", "90"))
+    # Size of the time buckets signup and sales metrics are summarised into
+    bucket_minutes: int = int(os.getenv("PIPELINE_BUCKET_MINUTES", "15"))
 
 
 @dataclass

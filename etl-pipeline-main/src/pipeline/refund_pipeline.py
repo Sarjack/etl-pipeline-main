@@ -1,90 +1,107 @@
 """Refund validation ETL pipeline."""
 from datetime import datetime, timedelta
-from typing import Tuple
+from typing import List, Optional, Tuple, Any
 import pandas as pd
 from pathlib import Path
 from mysql.connector import Error as MySQLError
 from src.pipeline.base import BasePipeline
 from src.utils.retry import retry
 
+# A refund may only be requested within this long after the purchase
+REFUND_WINDOW = timedelta(hours=48)
+# Max IDs per "IN (...)" query
+_ID_CHUNK = 500
+
+TICKET_COLUMNS = ["ticket_id", "user_name", "transaction_id", "transaction_amount", "ticket_raise_time"]
+TRANSACTION_COLUMNS = ["transaction_id", "user_id", "transaction_time", "price"]
+
+REASON_INVALID = "Invalid Transaction ID or Transaction ID expired"
+REASON_ALREADY_PROCESSED = "Refund Already Processed"
+REASON_DUPLICATE = "Duplicate Refund Request"
+
 
 class RefundPipeline(BasePipeline):
-    """Pipeline for validating and processing refund requests."""
+    """Pipeline for validating and processing refund requests.
+
+    Runs incrementally on ticket_raise_time: each run picks up the tickets raised
+    since the previous run. Tickets already decided (accepted in valid_refund or
+    rejected in the CSV) are skipped, so re-running is safe.
+    """
 
     def __init__(self, db=None, invalid_refund_path: str = None):
         super().__init__("refund_validation", db)
         self._invalid_refund_path = invalid_refund_path or "invalid_refund_request/invalid_refund_data.csv"
+        self._latest_ticket_time: Optional[datetime] = None
+
+    def earliest_event_time(self) -> Optional[datetime]:
+        row = self.db.execute_query(
+            "SELECT MIN(ticket_raise_time) AS earliest FROM refund_detail",
+            fetch=True,
+            fetch_all=False
+        )
+        return row["earliest"] if row else None
+
+    def next_watermark(self, start_time: datetime, end_time: datetime, transformed: Any) -> Optional[datetime]:
+        # Tickets raised in the same second as the watermark are read again
+        # next run (">=") and then skipped as already processed
+        return self._latest_ticket_time
+
+    def _query_by_ids(self, query_template: str, ids: List[str]) -> list:
+        """Run `query_template` (with one {placeholders} slot) for ids in chunks."""
+        rows = []
+        for i in range(0, len(ids), _ID_CHUNK):
+            chunk = ids[i:i + _ID_CHUNK]
+            query = query_template.format(placeholders=", ".join(["%s"] * len(chunk)))
+            rows.extend(self.db.execute_query(query, params=tuple(chunk), fetch=True, fetch_all=True) or [])
+        return rows
 
     @retry(max_attempts=3, delay=1.0, exceptions=(MySQLError,))
-    def extract(self, start_time: datetime, end_time: datetime) -> pd.DataFrame:
-        """Extract refund and transaction data for validation.
+    def extract(self, start_time: datetime, end_time: datetime) -> dict:
+        """Extract new refund tickets and the data needed to validate them.
 
-        This method extracts:
-        - Transactions from last 48 hours (for validation window)
-        - Refund requests raised between start_time and end_time
-        - Already processed valid refunds
-
-        Args:
-            start_time: Start of the refund request window
-            end_time: End of the refund request window (the current time)
-
-        Returns:
-            DataFrame with combined data
+        - Tickets raised in [start_time, end_time]
+        - The transactions those tickets refer to
+        - Earlier accepted refunds for those transactions
+        - Ticket IDs already accepted or rejected by earlier runs
         """
-        current_time = end_time
-        refund_window_start = start_time
-        transaction_window_start = current_time - timedelta(hours=48)
-
-        # Extract transactions from last 48 hours
-        transaction_query = """
-            SELECT transaction_id, user_id, product_id, transaction_time, price
-            FROM transaction
-            WHERE transaction_time BETWEEN %s AND %s
-        """
-        transactions = self.db.execute_query(
-            transaction_query,
-            params=(transaction_window_start, current_time),
-            fetch=True,
-            fetch_all=True
-        )
-        transaction_df = pd.DataFrame(transactions) if transactions else pd.DataFrame(
-            columns=["transaction_id", "user_id", "product_id", "transaction_time", "price"]
-        )
-
-        # Extract refund requests from last 30 minutes
-        refund_query = """
+        tickets = self.db.execute_query(
+            """
             SELECT ticket_id, user_name, transaction_id, transaction_amount, ticket_raise_time
             FROM refund_detail
-            WHERE ticket_raise_time BETWEEN %s AND %s
-        """
-        refunds = self.db.execute_query(
-            refund_query,
-            params=(refund_window_start, current_time),
-            fetch=True,
-            fetch_all=True
-        )
-        refund_df = pd.DataFrame(refunds) if refunds else pd.DataFrame(
-            columns=["ticket_id", "user_name", "transaction_id", "transaction_amount", "ticket_raise_time"]
-        )
-
-        # Extract already processed valid refunds
-        # (window also covers the whole refund window, so every ticket
-        # this run reads can be matched against earlier decisions)
-        valid_refund_query = """
-            SELECT ticket_id, transaction_id
-            FROM valid_refund
-            WHERE ticket_raise_time BETWEEN %s AND %s
-        """
-        valid_refunds = self.db.execute_query(
-            valid_refund_query,
-            params=(min(transaction_window_start, refund_window_start), current_time),
+            WHERE ticket_raise_time >= %s AND ticket_raise_time <= %s
+            """,
+            params=(start_time, end_time),
             fetch=True,
             fetch_all=True
         ) or []
+        refund_df = pd.DataFrame(tickets, columns=TICKET_COLUMNS)
+        self._latest_ticket_time = (
+            pd.to_datetime(refund_df["ticket_raise_time"]).max().to_pydatetime() if tickets else None
+        )
+
+        transaction_ids = sorted({str(t) for t in refund_df["transaction_id"].dropna()})
+
+        transactions = self._query_by_ids(
+            """
+            SELECT transaction_id, user_id, transaction_time, price
+            FROM transaction
+            WHERE transaction_id IN ({placeholders})
+            """,
+            transaction_ids
+        )
+        transaction_df = pd.DataFrame(transactions, columns=TRANSACTION_COLUMNS)
+
+        valid_refunds = self._query_by_ids(
+            """
+            SELECT ticket_id, transaction_id
+            FROM valid_refund
+            WHERE transaction_id IN ({placeholders})
+            """,
+            transaction_ids
+        )
         valid_refund_ids = [r["transaction_id"] for r in valid_refunds]
 
-        # Tickets decided by an earlier run (accepted or rejected) are skipped,
-        # so overlapping runs do not report them again
+        # Tickets decided by an earlier run (accepted or rejected) are skipped
         processed_ticket_ids = {r["ticket_id"] for r in valid_refunds}
         processed_ticket_ids |= self._rejected_ticket_ids()
 
@@ -107,20 +124,20 @@ class RefundPipeline(BasePipeline):
         return set(rejected["ticket_id"].astype(str))
 
     def transform(self, data: dict, start_time: datetime, end_time: datetime) -> Tuple[pd.DataFrame, pd.DataFrame]:
-        """Validate refund requests and categorize them.
+        """Validate refund requests and split them into accepted and rejected.
 
-        Args:
-            data: Dictionary with transactions, refunds, valid_refund_ids
-                and processed_ticket_ids
-            start_time: Not used
-            end_time: Not used
+        A ticket is rejected when:
+        - its transaction does not exist, or the ticket was raised more than
+          48 hours after the purchase (or before it)
+        - the transaction was already refunded by an earlier run
+        - another ticket in this run already claims the same transaction
 
         Returns:
             Tuple of (valid_refunds, invalid_refunds) DataFrames
         """
         transactions = data["transactions"]
         refunds = data["refunds"]
-        valid_refund_ids = data["valid_refund_ids"]
+        valid_refund_ids = set(data["valid_refund_ids"])
         processed_ticket_ids = data.get("processed_ticket_ids", set())
 
         # Skip tickets an earlier run already accepted or rejected
@@ -130,52 +147,43 @@ class RefundPipeline(BasePipeline):
         if refunds.empty:
             return pd.DataFrame(), pd.DataFrame()
 
-        # Validate transaction IDs exist in recent transactions
-        valid_transaction_ids = set(transactions["transaction_id"].tolist())
-        refunds_with_valid_tid = refunds[refunds["transaction_id"].isin(valid_transaction_ids)].copy()
-        refunds_with_invalid_tid = refunds[~refunds["transaction_id"].isin(valid_transaction_ids)].copy()
+        reject_columns = list(refunds.columns) + ["refund_reject_reason"]
 
-        # Mark invalid transaction IDs
-        if not refunds_with_invalid_tid.empty:
-            refunds_with_invalid_tid["refund_reject_reason"] = "Invalid Transaction ID or Transaction ID expired"
-
-        # Check if already processed
-        already_processed = refunds_with_valid_tid[
-            refunds_with_valid_tid["transaction_id"].isin(valid_refund_ids)
-        ].copy()
-        valid_new_refunds = refunds_with_valid_tid[
-            ~refunds_with_valid_tid["transaction_id"].isin(valid_refund_ids)
-        ].copy()
-
-        # Mark already processed
-        if not already_processed.empty:
-            already_processed["refund_reject_reason"] = "Refund Already Processed"
-
-        # Several tickets in this batch may target the same transaction:
-        # accept only the earliest one, reject the rest as duplicates
-        valid_new_refunds = valid_new_refunds.sort_values("ticket_raise_time", kind="stable")
-        is_duplicate = valid_new_refunds.duplicated(subset="transaction_id", keep="first")
-        duplicate_in_batch = valid_new_refunds[is_duplicate].copy()
-        valid_new_refunds = valid_new_refunds[~is_duplicate].copy()
-
-        if not duplicate_in_batch.empty:
-            duplicate_in_batch["refund_reject_reason"] = "Duplicate Refund Request"
-
-        # Combine invalid refunds
-        invalid_refunds = pd.concat(
-            [refunds_with_invalid_tid, already_processed, duplicate_in_batch],
-            ignore_index=True
+        checked = refunds.merge(
+            transactions[["transaction_id", "user_id", "transaction_time", "price"]],
+            on="transaction_id",
+            how="left"
         )
 
-        # Enrich valid refunds with user_id and price from transactions
-        if not valid_new_refunds.empty:
-            valid_new_refunds = valid_new_refunds.merge(
-                transactions[["transaction_id", "user_id", "price"]],
-                on="transaction_id",
-                how="left"
-            )
+        # Transaction must exist and the ticket must be within 48h of the purchase
+        age = pd.to_datetime(checked["ticket_raise_time"]) - pd.to_datetime(checked["transaction_time"])
+        in_window = checked["transaction_time"].notna() & (age >= timedelta(0)) & (age <= REFUND_WINDOW)
 
-        return valid_new_refunds, invalid_refunds
+        invalid_tid = checked[~in_window].copy()
+        invalid_tid["refund_reject_reason"] = REASON_INVALID
+        candidates = checked[in_window]
+
+        # Transaction already refunded by an earlier run
+        is_refunded = candidates["transaction_id"].isin(valid_refund_ids)
+        already_processed = candidates[is_refunded].copy()
+        already_processed["refund_reject_reason"] = REASON_ALREADY_PROCESSED
+        candidates = candidates[~is_refunded]
+
+        # Several tickets in this run for one transaction: accept the earliest
+        candidates = candidates.sort_values("ticket_raise_time", kind="stable")
+        is_duplicate = candidates.duplicated(subset="transaction_id", keep="first")
+        duplicate_in_batch = candidates[is_duplicate].copy()
+        duplicate_in_batch["refund_reject_reason"] = REASON_DUPLICATE
+        valid_new_refunds = candidates[~is_duplicate].copy()
+
+        rejected = [
+            frame[reject_columns]
+            for frame in (invalid_tid, already_processed, duplicate_in_batch)
+            if not frame.empty
+        ]
+        invalid_refunds = pd.concat(rejected, ignore_index=True) if rejected else pd.DataFrame()
+
+        return valid_new_refunds.reset_index(drop=True), invalid_refunds
 
     @retry(max_attempts=3, delay=1.0, exceptions=(MySQLError,))
     def load(self, data: Tuple[pd.DataFrame, pd.DataFrame]) -> int:
@@ -190,7 +198,8 @@ class RefundPipeline(BasePipeline):
         valid_refunds, invalid_refunds = data
         total_processed = 0
 
-        # Load valid refunds to database
+        # Load valid refunds; the unique keys on ticket_id and transaction_id
+        # make a repeated insert a no-op instead of a second refund
         if not valid_refunds.empty:
             records = [
                 (
@@ -207,6 +216,7 @@ class RefundPipeline(BasePipeline):
                 INSERT INTO valid_refund
                 (ticket_id, transaction_id, user_id, price, ticket_raise_time)
                 VALUES (%s, %s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE ticket_id = ticket_id
             """
             self.db.execute_many(query, records)
             total_processed += len(records)
@@ -229,10 +239,3 @@ class RefundPipeline(BasePipeline):
             self.logger.info(f"Saved {len(invalid_refunds)} invalid refunds to CSV")
 
         return total_processed
-
-    def run(self, time_range_minutes: int = 30) -> dict:
-        """Run the refund validation pipeline.
-
-        Note: time_range_minutes is used for refund window, transaction window is always 48 hours.
-        """
-        return super().run(time_range_minutes)

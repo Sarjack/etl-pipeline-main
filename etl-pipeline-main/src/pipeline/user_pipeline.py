@@ -1,36 +1,29 @@
-"""User signup summary ETL pipeline."""
+"""User signup metrics ETL pipeline."""
 from datetime import datetime
-from typing import Tuple
 import pandas as pd
 from mysql.connector import Error as MySQLError
-from src.pipeline.base import BasePipeline
+from src.pipeline.base import BucketedPipeline
 from src.utils.retry import retry
 
+METRIC_COLUMNS = ["bucket_start", "bucket_end", "source", "signups", "prime_signups"]
 
-class UserPipeline(BasePipeline):
-    """Pipeline for processing user signup data."""
 
-    # Source categories for aggregation
-    SOURCE_CATEGORIES = ["Email", "Facebook", "Instagram", "LinkedIn", "Organic"]
+class UserPipeline(BucketedPipeline):
+    """Summarises user signups per time bucket and acquisition source."""
 
-    def __init__(self, db=None):
-        super().__init__("user_signup", db)
+    source_table = "users"
+    time_column = "signup_time"
+
+    def __init__(self, db=None, bucket_minutes: int = None):
+        super().__init__("user_signup", db, bucket_minutes)
 
     @retry(max_attempts=3, delay=1.0, exceptions=(MySQLError,))
     def extract(self, start_time: datetime, end_time: datetime) -> pd.DataFrame:
-        """Extract user signup data from database.
-
-        Args:
-            start_time: Start of time range
-            end_time: End of time range
-
-        Returns:
-            DataFrame with user data
-        """
+        """Extract users who signed up in [start_time, end_time]."""
         query = """
             SELECT user_id, user_email, user_name, source, is_prime, signup_time
             FROM users
-            WHERE signup_time BETWEEN %s AND %s
+            WHERE signup_time >= %s AND signup_time <= %s
         """
         results = self.db.execute_query(
             query,
@@ -44,69 +37,53 @@ class UserPipeline(BasePipeline):
 
         return pd.DataFrame(results)
 
-    def transform(self, data: pd.DataFrame, start_time: datetime, end_time: datetime) -> Tuple:
-        """Transform user data into summary format.
-
-        Args:
-            data: Raw user data
-            start_time: Start of time range
-            end_time: End of time range
+    def transform(self, data: pd.DataFrame, start_time: datetime, end_time: datetime) -> pd.DataFrame:
+        """Count signups and Prime signups per bucket and source.
 
         Returns:
-            Tuple of summary data ready for insertion
+            One row per (bucket_start, source) that had at least one signup
         """
         if data.empty:
-            # Return zeros for all categories
-            return (
-                start_time.strftime("%Y-%m-%d %H:%M:%S"),
-                end_time.strftime("%Y-%m-%d %H:%M:%S"),
-                *(0 for _ in self.SOURCE_CATEGORIES),  # Total counts
-                *(0 for _ in self.SOURCE_CATEGORIES)   # Prime counts
-            )
+            return pd.DataFrame(columns=METRIC_COLUMNS)
 
-        # Handle missing source values
-        data["source"] = data["source"].fillna("Organic")
-        data["source"] = data["source"].replace("Not Available", "Organic")
+        data = self.add_buckets(data)
 
-        # Calculate total signups by source
-        source_counts = data["source"].value_counts()
-        source_total = [
-            int(source_counts.get(src, 0))
-            for src in self.SOURCE_CATEGORIES
-        ]
+        # Missing or unknown sources count as organic traffic
+        data["source"] = data["source"].fillna("Organic").replace("Not Available", "Organic")
+        data["is_prime"] = data["is_prime"].fillna(0).astype(int)
 
-        # Calculate prime signups by source
-        prime_data = data[data["is_prime"] == 1]
-        prime_counts = prime_data["source"].value_counts()
-        source_prime = [
-            int(prime_counts.get(src, 0))
-            for src in self.SOURCE_CATEGORIES
-        ]
-
-        return (
-            start_time.strftime("%Y-%m-%d %H:%M:%S"),
-            end_time.strftime("%Y-%m-%d %H:%M:%S"),
-            *source_total,
-            *source_prime
+        metrics = (
+            data.groupby(["bucket_start", "bucket_end", "source"])
+            .agg(signups=("user_id", "count"), prime_signups=("is_prime", "sum"))
+            .reset_index()
         )
+        return metrics[METRIC_COLUMNS]
 
     @retry(max_attempts=3, delay=1.0, exceptions=(MySQLError,))
-    def load(self, data: Tuple) -> int:
-        """Load user summary data to database.
+    def load(self, data: pd.DataFrame) -> int:
+        """Upsert signup metrics; re-running a bucket overwrites its counts."""
+        if data.empty:
+            self.logger.info("No signups to load")
+            return 0
 
-        Args:
-            data: Summary tuple
-
-        Returns:
-            Number of records loaded (1 for summary)
-        """
+        records = [
+            (
+                row.bucket_start.to_pydatetime(),
+                row.bucket_end.to_pydatetime(),
+                row.source,
+                int(row.signups),
+                int(row.prime_signups),
+            )
+            for row in data.itertuples(index=False)
+        ]
         query = """
-            INSERT INTO signup_summary
-            (start_time, end_time, Email, Facebook, Instagram, LinkedIn, Organic,
-             prime_from_Email, prime_from_Facebook, prime_from_Instagram,
-             prime_from_LinkedIn, prime_from_Organic)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO signup_metrics (bucket_start, bucket_end, source, signups, prime_signups)
+            VALUES (%s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                bucket_end = VALUES(bucket_end),
+                signups = VALUES(signups),
+                prime_signups = VALUES(prime_signups)
         """
-        self.db.execute_query(query, params=data, fetch=False)
-        self.logger.info("User summary loaded to database")
-        return 1
+        self.db.execute_many(query, records)
+        self.logger.info(f"Upserted {len(records)} signup metric rows")
+        return len(records)

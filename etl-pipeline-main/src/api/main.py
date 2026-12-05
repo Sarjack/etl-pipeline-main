@@ -1,8 +1,4 @@
 """FastAPI application for ETL pipeline management."""
-import os
-import time
-import urllib.request
-from threading import Thread
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -43,24 +39,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Self-ping for cold start prevention
-def self_ping_task():
-    """Background task to ping self every 5 minutes to prevent cold start."""
-    while True:
-        try:
-            # Get the public URL from environment or use localhost
-            public_url = os.getenv("RENDER_EXTERNAL_URL") or "http://localhost:8000"
-            urllib.request.urlopen(f"{public_url}/ping", timeout=10)
-            logger.debug(f"Self-ping successful to {public_url}")
-        except Exception as e:
-            logger.debug(f"Self-ping failed: {e}")
-        time.sleep(300)  # Ping every 5 minutes
-
-# Start self-ping thread
-ping_thread = Thread(target=self_ping_task, daemon=True)
-ping_thread.start()
-
 
 @app.on_event("startup")
 async def startup_event():
@@ -118,7 +96,7 @@ async def health_check():
 
 @app.get("/ping", tags=["Health"])
 async def ping():
-    """Lightweight ping endpoint for cold start prevention."""
+    """Lightweight liveness check that does not touch the database."""
     return {"status": "awake", "timestamp": datetime.utcnow().isoformat() + "Z"}
 
 
@@ -127,7 +105,8 @@ async def run_pipeline(request: RunPipelineRequest, background_tasks: Background
     """Run one or all pipelines.
 
     - **pipeline**: Which pipeline to run (user, transaction, refund, or all)
-    - **time_range_minutes**: Time range in minutes to process (default: 5)
+    - **time_range_minutes**: Reprocess this many minutes back (default: continue from the last run)
+    - **full_refresh**: Reprocess everything from the oldest source record (default: false)
     - **async_mode**: Run in background (default: false)
     """
     manager = get_pipeline_manager()
@@ -138,12 +117,14 @@ async def run_pipeline(request: RunPipelineRequest, background_tasks: Background
         if request.pipeline.value == "all":
             raw_results = manager.run_all_pipelines(
                 time_range_minutes=request.time_range_minutes,
-                parallel=True
+                parallel=True,
+                full_refresh=request.full_refresh
             )
         else:
             raw_result = manager.run_pipeline(
                 pipeline_name=request.pipeline.value,
-                time_range_minutes=request.time_range_minutes
+                time_range_minutes=request.time_range_minutes,
+                full_refresh=request.full_refresh
             )
             raw_results = [raw_result]
 
@@ -155,6 +136,9 @@ async def run_pipeline(request: RunPipelineRequest, background_tasks: Background
                 start_time=r.get("start_time"),
                 end_time=r.get("end_time"),
                 duration_seconds=r.get("duration_seconds"),
+                window_start=r.get("window_start"),
+                window_end=r.get("window_end"),
+                watermark=r.get("watermark"),
                 error=r.get("error")
             )
             for r in raw_results
@@ -162,8 +146,19 @@ async def run_pipeline(request: RunPipelineRequest, background_tasks: Background
 
     if request.async_mode:
         # Run in background
-        background_tasks.add_task(manager.run_all_pipelines if request.pipeline.value == "all"
-                                  else lambda: manager.run_pipeline(request.pipeline.value))
+        if request.pipeline.value == "all":
+            background_tasks.add_task(
+                manager.run_all_pipelines,
+                time_range_minutes=request.time_range_minutes,
+                full_refresh=request.full_refresh
+            )
+        else:
+            background_tasks.add_task(
+                manager.run_pipeline,
+                request.pipeline.value,
+                time_range_minutes=request.time_range_minutes,
+                full_refresh=request.full_refresh
+            )
         return RunPipelineResponse(
             success=True,
             message="Pipeline(s) started in background",

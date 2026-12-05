@@ -44,12 +44,18 @@ class PipelineManager:
             logger.error(f"Failed to initialize pipelines: {e}")
             raise
 
-    def run_pipeline(self, pipeline_name: str, time_range_minutes: int = 5) -> Dict[str, Any]:
+    def run_pipeline(
+        self,
+        pipeline_name: str,
+        time_range_minutes: Optional[int] = None,
+        full_refresh: bool = False
+    ) -> Dict[str, Any]:
         """Run a single pipeline.
 
         Args:
             pipeline_name: Name of pipeline (user, transaction, refund)
-            time_range_minutes: Time range to process
+            time_range_minutes: Reprocess this many minutes back (default: incremental)
+            full_refresh: Reprocess everything from the oldest source record
 
         Returns:
             Pipeline execution result
@@ -62,7 +68,7 @@ class PipelineManager:
             }
 
         pipeline = self._pipelines[pipeline_name]
-        result = pipeline.run(time_range_minutes)
+        result = pipeline.run(time_range_minutes=time_range_minutes, full_refresh=full_refresh)
 
         # Store metrics
         with self._lock:
@@ -73,12 +79,18 @@ class PipelineManager:
 
         return result
 
-    def run_all_pipelines(self, time_range_minutes: int = 5, parallel: bool = True) -> List[Dict]:
+    def run_all_pipelines(
+        self,
+        time_range_minutes: Optional[int] = None,
+        parallel: bool = True,
+        full_refresh: bool = False
+    ) -> List[Dict]:
         """Run all pipelines.
 
         Args:
-            time_range_minutes: Time range to process
+            time_range_minutes: Reprocess this many minutes back (default: incremental)
             parallel: Run pipelines in parallel
+            full_refresh: Reprocess everything from the oldest source record
 
         Returns:
             List of pipeline results
@@ -88,7 +100,7 @@ class PipelineManager:
         if parallel:
             # Run pipelines in parallel using thread pool
             futures = {
-                self._executor.submit(self.run_pipeline, name, time_range_minutes): name
+                self._executor.submit(self.run_pipeline, name, time_range_minutes, full_refresh): name
                 for name in self._pipelines.keys()
             }
 
@@ -105,7 +117,7 @@ class PipelineManager:
         else:
             # Run sequentially
             for name in self._pipelines.keys():
-                result = self.run_pipeline(name, time_range_minutes)
+                result = self.run_pipeline(name, time_range_minutes, full_refresh)
                 results.append(result)
 
         return results
