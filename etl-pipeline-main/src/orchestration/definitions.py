@@ -29,7 +29,9 @@ from dagster import (
 from dagster_dbt import DbtCliResource, DbtProject, dbt_assets
 
 from src.config.settings import PROJECT_ROOT, config
+from src.ml import refund_risk as risk
 from src.pipeline import RefundPipeline, TransactionPipeline, UserPipeline
+from src.pipeline.state import ensure_schema
 from src.utils.database import DatabaseConnection
 from src.warehouse.loader import load_warehouse
 
@@ -170,6 +172,69 @@ def analytics_dbt_models(context: AssetExecutionContext, dbt: DbtCliResource):
     yield from dbt.cli(["build"], context=context).stream()
 
 
+# --- Refund risk model --------------------------------------------------------------
+
+ML_FEATURES = AssetKey(["marts", "ml_refund_features"])
+
+
+@asset(
+    key=["ml", "refund_risk_model"],
+    group_name="ml",
+    deps=[ML_FEATURES],
+    description="Logistic regression trained on ml_refund_features, labelled with the "
+                "backfill's known refund abusers. Evaluated on newer tickets and unseen customers.",
+)
+def refund_risk_model(context: AssetExecutionContext) -> MaterializeResult:
+    frame = risk.load_features(config.warehouse.path)
+    abusers = risk.load_labels()
+    y = risk.label(frame, abusers) if abusers is not None else None
+    if y is None or y.nunique() < 2:
+        _, info = risk.load_model(risk.default_model_dir())
+        if info is None:
+            raise Failure(description="No labels (run backfill / demo-reset) and no saved model")
+        context.log.warning("No labels: keeping the saved model " + info["version"])
+        return MaterializeResult(metadata={"version": info["version"], "retrained": False})
+
+    metrics = risk.evaluate(frame, y)
+    info = risk.save_model(risk.train(frame, y), metrics, risk.default_model_dir())
+    newer, unseen = metrics["newer_tickets"], metrics["new_customers"]
+    return MaterializeResult(metadata={
+        "version": info["version"],
+        "retrained": True,
+        "training_tickets": metrics["tickets"],
+        "newer_tickets_auc": newer["model"]["auc"],
+        "newer_tickets_precision": newer["model"]["precision"],
+        "newer_tickets_recall": newer["model"]["recall"],
+        "rule_recall": newer["rule"]["recall"],
+        "new_customers_auc": unseen["model"]["auc"],
+        "abusive_accepted_by_rule": newer["abusive_accepted_by_rule"],
+        "of_which_model_flags": newer["of_which_model_flags"],
+    })
+
+
+@asset(
+    key=["ml", "refund_risk_scores"],
+    group_name="ml",
+    deps=[refund_risk_model.key, ML_FEATURES],
+    description="Every refund ticket scored for abuse risk, with reasons (MySQL refund_risk_score).",
+)
+def refund_risk_scores(context: AssetExecutionContext) -> MaterializeResult:
+    model, info = risk.load_model(risk.default_model_dir())
+    if model is None:
+        raise Failure(description="No refund risk model saved yet")
+    DatabaseConnection.initialize_pool()
+    ensure_schema(DatabaseConnection)
+    scores = risk.score(model, risk.load_features(config.warehouse.path))
+    written = risk.write_scores(DatabaseConnection, scores, info["version"])
+    high = scores["risk_level"] == "high"
+    return MaterializeResult(metadata={
+        "model_version": info["version"],
+        "scored": written,
+        "high_risk": int(high.sum()),
+        "high_risk_accepted_by_rule": int((high & (scores["rule_decision"] == "accepted")).sum()),
+    })
+
+
 # --- Jobs and schedules ----------------------------------------------------------
 
 DBT_SELECTION = AssetSelection.assets(analytics_dbt_models)
@@ -182,14 +247,14 @@ pipelines_job = define_asset_job(
 )
 warehouse_job = define_asset_job(
     "warehouse_job",
-    selection=AssetSelection.groups("warehouse") | DBT_SELECTION,
-    description="Copy sources into DuckDB and build + test the dbt models.",
+    selection=AssetSelection.groups("warehouse", "ml") | DBT_SELECTION,
+    description="Copy sources into DuckDB, build + test the dbt models, retrain and score refund risk.",
     tags=DUCKDB_WRITER_TAG,
 )
 refresh_all_job = define_asset_job(
     "refresh_all_job",
-    selection=AssetSelection.groups("pipelines", "warehouse") | DBT_SELECTION,
-    description="Pipelines, then warehouse load, then dbt: everything in dependency order.",
+    selection=AssetSelection.groups("pipelines", "warehouse", "ml") | DBT_SELECTION,
+    description="Pipelines, warehouse load, dbt, refund risk: everything in dependency order.",
     tags={**DUCKDB_WRITER_TAG, **PIPELINES_TAG},
 )
 
@@ -208,7 +273,8 @@ warehouse_schedule = ScheduleDefinition(
 )
 
 defs = Definitions(
-    assets=[*shop_sources, signup_metrics, sales_metrics, refund_decisions, warehouse_raw, analytics_dbt_models],
+    assets=[*shop_sources, signup_metrics, sales_metrics, refund_decisions, warehouse_raw, analytics_dbt_models,
+            refund_risk_model, refund_risk_scores],
     jobs=[pipelines_job, warehouse_job, refresh_all_job],
     schedules=[pipelines_schedule, warehouse_schedule],
     # Steps take seconds; a process per step would add ~20 s of imports each on

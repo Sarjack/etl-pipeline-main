@@ -163,6 +163,44 @@ def serve_warehouse_docs(port: int = 8080):
     run_dbt(["docs", "serve", "--port", str(port)], config.warehouse.path)
 
 
+def refund_risk(retrain: bool = True) -> bool:
+    """Train and evaluate the refund risk model, then score every ticket."""
+    from src.ml.refund_risk import run_refund_risk
+    from src.pipeline.state import ensure_schema
+    from src.utils.database import DatabaseConnection
+
+    DatabaseConnection.initialize_pool()
+    ensure_schema(DatabaseConnection)
+    result = run_refund_risk(DatabaseConnection, retrain=retrain)
+    if result["status"] != "success":
+        print()
+        print(f"Refund risk: skipped ({result['reason']})")
+        return True
+
+    print()
+    print(f"Refund risk model {result['model_version']} "
+          f"({'trained' if result['trained'] else 'loaded'})")
+    ev = result["evaluation"]
+    newer, unseen = ev["newer_tickets"], ev["new_customers"]
+    m, rule = newer["model"], newer["rule"]
+    print(f"  Newer tickets ({newer['test_tickets']}): AUC {m['auc']}, "
+          f"precision {m['precision']:.0%}, recall {m['recall']:.0%} "
+          f"(rule: precision {rule['precision']:.0%}, recall {rule['recall']:.0%})")
+    print(f"  Abusive tickets the rule accepted: {newer['abusive_accepted_by_rule']}, "
+          f"model flags {newer['of_which_model_flags']}")
+    print(f"  New customers ({unseen['test_tickets']}): AUC {unseen['model']['auc']}, "
+          f"recall {unseen['model']['recall']:.0%}")
+    print(f"  Scored {result['scored']} tickets: {result['high_risk']} high risk, "
+          f"{result['high_risk_accepted']} of them accepted by the rule")
+
+    top = result["scores"].query("rule_decision == 'accepted'").nlargest(3, "risk_score")
+    if len(top):
+        print("  Riskiest accepted refunds:")
+        for r in top.itertuples():
+            print(f"    {r.ticket_id}  {r.risk_score:.2f}  {'; '.join(r.reasons)}")
+    return True
+
+
 def demo_reset(confirmed: bool, days: int = 90, seed: int = 42):
     """Reset, backfill history and process it: a known starting point for demos."""
     reset(confirmed)
@@ -174,6 +212,7 @@ def demo_reset(confirmed: bool, days: int = 90, seed: int = 42):
         sys.exit(1)
     if not build_warehouse():
         sys.exit(1)
+    refund_risk()
 
 
 def main():
@@ -193,6 +232,7 @@ Examples:
   python main.py demo-reset --yes       # Reset + backfill + process: known demo state
   python main.py warehouse --docs       # Load DuckDB, build dbt models + tests, generate docs
   python main.py warehouse-docs         # Browse the dbt docs at http://localhost:8080
+  python main.py refund-risk            # Train + evaluate the refund risk model, score tickets
 """
     )
 
@@ -246,6 +286,10 @@ Examples:
     docs_parser = subparsers.add_parser("warehouse-docs", help="Serve the dbt docs site")
     docs_parser.add_argument("--port", type=int, default=8080, help="Port (default: 8080)")
 
+    # Refund risk model
+    risk_parser = subparsers.add_parser("refund-risk", help="Train the refund risk model and score tickets")
+    risk_parser.add_argument("--no-retrain", action="store_true", help="Score with the saved model")
+
     args = parser.parse_args()
 
     if not args.command:
@@ -272,6 +316,9 @@ Examples:
             sys.exit(1)
     elif args.command == "warehouse-docs":
         serve_warehouse_docs(args.port)
+    elif args.command == "refund-risk":
+        if not refund_risk(retrain=not args.no_retrain):
+            sys.exit(1)
 
 
 if __name__ == "__main__":

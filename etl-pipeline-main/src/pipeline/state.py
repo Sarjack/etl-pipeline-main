@@ -13,6 +13,23 @@ BUCKET_EPOCH = datetime(2000, 1, 1)
 
 PIPELINE_TABLES = [
     """
+    CREATE TABLE IF NOT EXISTS refund_risk_score (
+        ticket_id VARCHAR(50) NOT NULL PRIMARY KEY,
+        transaction_id VARCHAR(50) NOT NULL,
+        user_id VARCHAR(50) NOT NULL,
+        raised_at DATETIME NOT NULL,
+        claimed_amount BIGINT NULL,
+        price BIGINT NULL,
+        risk_score DOUBLE NOT NULL,
+        risk_level VARCHAR(10) NOT NULL,
+        reasons TEXT NOT NULL,
+        rule_decision VARCHAR(20) NOT NULL,
+        model_version VARCHAR(30) NOT NULL,
+        scored_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        KEY idx_refund_risk_raised (raised_at)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS pipeline_watermark (
         pipeline_name VARCHAR(50) NOT NULL PRIMARY KEY,
         last_processed_at DATETIME NOT NULL,

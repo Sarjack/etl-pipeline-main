@@ -110,6 +110,9 @@ python main.py demo-reset --yes
 
 # Build the analytics warehouse (DuckDB + dbt, see Analytics Warehouse)
 python main.py warehouse
+
+# Train the refund risk model and score tickets (see Refund Risk Model)
+python main.py refund-risk
 ```
 
 ### 5. Access the Application
@@ -203,6 +206,39 @@ con.sql("select * from marts.fct_daily_signups order by signup_date desc limit 1
 
 ---
 
+## Refund Risk Model
+
+The refund pipeline's rule (48-hour window, no duplicates) cannot see abuse: a customer who refunds most purchases within hours, or claims more than they paid, gets approved. The refund risk model scores every refund ticket from 0 to 1 and says why.
+
+```bash
+python main.py refund-risk               # train, evaluate, score every ticket
+python main.py refund-risk --no-retrain  # score with the saved model
+```
+
+`demo-reset` and Dagster's `warehouse_job` run it after the dbt build. Scores go to the MySQL table `refund_risk_score`. The dashboard's **Refunds to review** panel (API: `GET /refund-risk?days=7&limit=10`) lists the approved refunds the model rates riskiest, for example:
+
+| Risk | Why |
+|------|-----|
+| 100% | claims 122% of the price paid; refund asked 1.4 h after purchase; 3 earlier refund requests on 3 purchases |
+
+**How it works**
+
+- **Features:** `marts.ml_refund_features` (see Analytics Warehouse), counted only up to the moment the ticket was raised. Features: time from purchase, claim vs price, repeat ticket, and customer history (purchases, earlier refund requests and their timing, inflated and duplicate claims, tenure, Prime). The rule's decision and the customer's identity are not features.
+- **Model:** logistic regression (scikit-learn). Gradient boosting scored the same, and a linear model makes every score split into per-feature contributions, which become the reasons.
+- **Labels:** a real shop learns which refunds were abuse later, from investigations and chargebacks. Here, the backfill manifest's list of planted refund abusers stands in: a ticket is labelled abusive if its customer is one of them. Without a manifest, the last saved model is reused.
+- **Evaluation**, on tickets the model did not train on:
+
+| Test | Model | Current rule |
+|------|-------|--------------|
+| Newest 25% of tickets (train on older) | AUC 0.99, precision 94%, recall 87% | precision 69%, recall 21% |
+| 25% of customers held out entirely | AUC 0.98, recall 92% | |
+
+Of the 42 abusive tickets in the newer set that the rule approved, the model flags 35. Risk levels: high from 0.7, medium from 0.4.
+
+**Caveat:** these numbers come from synthetic data with patterns planted on purpose (abusers refund within 6 hours, normal customers after 1 to 44), so they are far better than a real shop would see. The method (point-in-time features, time-based and unseen-customer evaluation, comparison with the rule) is what carries over. The model, its coefficients and the evaluation are saved in `warehouse/models/` (`refund_risk.json` is readable).
+
+---
+
 ## Orchestration (Dagster)
 
 [Dagster](https://dagster.io) runs the pipelines and the warehouse build on a schedule and keeps a history of every run.
@@ -229,7 +265,7 @@ shop tables ──> pipelines (signup_metrics, sales_metrics, refund_decisions)
 | Job | Runs | Schedule |
 |-----|------|----------|
 | `pipelines_job` | The three ETL pipelines, incrementally | Every 5 minutes |
-| `warehouse_job` | DuckDB load, then dbt build and tests | :02 and :32 past each hour |
+| `warehouse_job` | DuckDB load, dbt build and tests, then retrain and score the refund risk model | :02 and :32 past each hour |
 | `refresh_all_job` | Both, in dependency order | On demand ("Materialize all" in the UI) |
 
 - Each pipeline run records its records processed, time window and watermark on the asset.

@@ -27,3 +27,7 @@ dagster-dbt>=0.29,<1
 # dbt needs protobuf 6; newer grpcio-health-checking (used by Dagster) needs 7
 protobuf>=6,<7
 grpcio-health-checking<1.86
+
+# Machine learning
+scikit-learn>=1.5,<2
+joblib>=1.4

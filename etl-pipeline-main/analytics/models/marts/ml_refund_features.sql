@@ -37,6 +37,7 @@ prior_tickets as (
 
 select
     k.ticket_id,
+    k.transaction_id,
     k.raised_at,
     k.transaction_found,
     k.user_id,

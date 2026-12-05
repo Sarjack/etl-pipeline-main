@@ -167,6 +167,44 @@
             color: #666;
             margin-top: 10px;
         }
+        .risk-summary {
+            display: flex;
+            gap: 30px;
+            flex-wrap: wrap;
+            margin-bottom: 15px;
+        }
+        .risk-summary .big {
+            font-size: 1.6rem;
+            font-weight: 700;
+            color: #fff;
+        }
+        .risk-summary small {
+            display: block;
+            color: #a4a4a4;
+        }
+        .risk-badge {
+            display: inline-block;
+            min-width: 52px;
+            padding: 3px 8px;
+            border-radius: 10px;
+            font-weight: 700;
+            text-align: center;
+        }
+        .risk-high { background: rgba(255, 71, 87, 0.2); color: #ff6b7a; }
+        .risk-medium { background: rgba(255, 165, 2, 0.2); color: #ffb733; }
+        .risk-low { background: rgba(46, 213, 115, 0.15); color: #2ed573; }
+        .risk-reasons {
+            margin: 0;
+            padding-left: 16px;
+            color: #c8c8c8;
+            font-size: 0.85rem;
+        }
+        .mono {
+            font-family: 'Monaco', 'Menlo', monospace;
+            font-size: 0.8rem;
+            color: #a4a4a4;
+        }
+        .over-claim { color: #ff6b7a; }
     </style>
 </head>
 <body>
@@ -251,6 +289,29 @@
                     <small>Records: <span id="refundRecords">0</span></small>
                 </div>
             </div>
+        </div>
+
+        <div class="card" style="margin-top: 20px;">
+            <div class="card-header">
+                <span class="card-title">Refunds to review: approved by the rule, rated risky by the model</span>
+                <span class="refresh-info" id="riskScoredAt"></span>
+            </div>
+            <div class="risk-summary" id="riskSummary"></div>
+            <table class="metrics-table">
+                <thead>
+                    <tr>
+                        <th>Risk</th>
+                        <th>Ticket</th>
+                        <th>Customer</th>
+                        <th>Amount</th>
+                        <th>Raised</th>
+                        <th>Why</th>
+                    </tr>
+                </thead>
+                <tbody id="riskBody">
+                    <tr><td colspan="6">Loading...</td></tr>
+                </tbody>
+            </table>
         </div>
 
         <div class="card" style="margin-top: 20px;">
@@ -426,8 +487,71 @@
             `).join('');
         }
 
+        function escapeHtml(value) {
+            return String(value ?? '').replace(/[&<>"']/g, c => (
+                { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+            ));
+        }
+
+        function shortId(id) {
+            const parts = String(id).split('-');
+            return parts.length > 1 ? `${parts[0]}-${parts[1]}` : String(id);
+        }
+
+        async function fetchRefundRisk() {
+            const tbody = document.getElementById('riskBody');
+            const summaryEl = document.getElementById('riskSummary');
+            try {
+                const response = await fetch(`${API_URL}/refund-risk?days=7&limit=10`);
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const data = await response.json();
+                const s = data.summary;
+
+                if (!data.model || s.reviewed === 0) {
+                    summaryEl.innerHTML = '';
+                    tbody.innerHTML = `<tr><td colspan="6">No scores yet. Run <code>python main.py refund-risk</code>
+                        (or the warehouse job in Dagster).</td></tr>`;
+                    return;
+                }
+
+                const m = data.model;
+                summaryEl.innerHTML = `
+                    <div><span class="big" style="color:#ff6b7a">${s.high_risk}</span>
+                        <small>of ${s.reviewed} approved refunds in the last ${data.window_days} days are high risk</small></div>
+                    <div><span class="big">${s.high_risk_amount.toLocaleString()}</span>
+                        <small>claimed on those high-risk refunds</small></div>
+                    <div><span class="big" style="color:#00d4ff">${Math.round(m.recall * 100)}%</span>
+                        <small>of abusive refunds caught by the model on newer tickets
+                        (rule: ${Math.round(m.rule_recall * 100)}%, model precision ${Math.round(m.precision * 100)}%)</small></div>`;
+                document.getElementById('riskScoredAt').textContent =
+                    `Model ${m.version}, scored ${new Date(s.scored_at).toLocaleString()}`;
+
+                tbody.innerHTML = data.tickets.map(t => {
+                    const over = t.claimed_amount > t.price;
+                    const amount = over
+                        ? `<span class="over-claim">${t.claimed_amount.toLocaleString()}</span><br><small>paid ${t.price.toLocaleString()}</small>`
+                        : (t.claimed_amount ?? 0).toLocaleString();
+                    const reasons = t.reasons.length
+                        ? `<ul class="risk-reasons">${t.reasons.map(r => `<li>${escapeHtml(r)}</li>`).join('')}</ul>`
+                        : '<span class="mono">no strong signal</span>';
+                    return `<tr>
+                        <td><span class="risk-badge risk-${escapeHtml(t.risk_level)}">${Math.round(t.risk_score * 100)}%</span></td>
+                        <td class="mono" title="${escapeHtml(t.ticket_id)}">${escapeHtml(shortId(t.ticket_id))}<br>${escapeHtml(t.rule_decision)}</td>
+                        <td class="mono" title="${escapeHtml(t.user_id)}">${escapeHtml(shortId(t.user_id))}</td>
+                        <td>${amount}</td>
+                        <td>${new Date(t.raised_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</td>
+                        <td>${reasons}</td>
+                    </tr>`;
+                }).join('');
+            } catch (error) {
+                console.error('Failed to fetch refund risk:', error);
+                summaryEl.innerHTML = '';
+                tbody.innerHTML = '<tr><td colspan="6">Refund risk scores unavailable.</td></tr>';
+            }
+        }
+
         async function refreshData() {
-            await Promise.all([fetchStatus(), fetchMetrics()]);
+            await Promise.all([fetchStatus(), fetchMetrics(), fetchRefundRisk()]);
             document.getElementById('lastUpdate').textContent = `Last update: ${new Date().toLocaleTimeString()}`;
         }
 

@@ -10,9 +10,8 @@ from src.data_generator.backfill import build_backfill
 from src.orchestration import definitions
 from src.orchestration.definitions import defs
 from src.warehouse.loader import load_warehouse
-from tests.test_warehouse import fake_mysql
+from tests.helpers import END, RecordingDB
 
-END = datetime(2026, 12, 5, 22, 0)
 
 
 def test_definitions_load():
@@ -93,29 +92,23 @@ def test_failed_pipeline_fails_the_asset(monkeypatch):
 
 
 def test_warehouse_job_end_to_end(tmp_path, monkeypatch):
-    """Load generated history and build every dbt model and check through Dagster."""
+    """Generated history through DuckDB, dbt (with checks) and the refund risk model."""
     data = build_backfill(pd.read_csv("dataset/product_table.csv"), days=20, seed=5, end=END)
-    serve_rows = fake_mysql(data)
-
-    class FakeDatabase:
-        @staticmethod
-        def initialize_pool():
-            pass
-
-        @staticmethod
-        def execute_query(query, fetch=True, fetch_all=True):
-            return serve_rows(query)
-
+    db = RecordingDB(data)
     path = str(tmp_path / "wh.duckdb")
-    monkeypatch.setattr(definitions, "DatabaseConnection", FakeDatabase)
+    monkeypatch.setattr(definitions, "DatabaseConnection", db)
+    monkeypatch.setattr(definitions, "ensure_schema", lambda db: None)
     monkeypatch.setattr(definitions.config.warehouse, "path", path)
     monkeypatch.setenv("DUCKDB_PATH", path)
-    # No rejected-refund CSV in this test, whatever the local demo has written
+    # Keep this test away from the local demo's files: rejected-refund CSV,
+    # backfill manifest (labels) and saved model
     monkeypatch.setattr(
         definitions, "load_warehouse",
         lambda fetch_rows, warehouse_path: load_warehouse(
             fetch_rows, warehouse_path, rejected_csv=str(tmp_path / "missing.csv")),
     )
+    monkeypatch.setattr(definitions.risk, "load_labels", lambda: set(data.manifest["refund_abuser_user_ids"]))
+    monkeypatch.setattr(definitions.risk, "default_model_dir", lambda: tmp_path / "models")
 
     result = defs.resolve_job_def("warehouse_job").execute_in_process(raise_on_error=False)
 
@@ -123,5 +116,8 @@ def test_warehouse_job_end_to_end(tmp_path, monkeypatch):
     checks = list(result.get_asset_check_evaluations())
     assert checks and all(c.passed for c in checks)
     with duckdb.connect(path) as con:
-        assert con.execute("select count(*) from marts.ml_refund_features").fetchone()[0] == len(data.tickets)
-
+        tickets = con.execute("select count(*) from marts.ml_refund_features").fetchone()[0]
+        scorable = con.execute("select count(*) from marts.ml_refund_features where transaction_found").fetchone()[0]
+    assert tickets == len(data.tickets)
+    assert len(db.rows_written("refund_risk_score")) == scorable
+    assert (tmp_path / "models" / "refund_risk.joblib").exists()

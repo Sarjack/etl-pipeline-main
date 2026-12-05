@@ -6,7 +6,7 @@ from src.config.settings import INVALID_REFUND_CSV
 from src.pipeline.state import ensure_schema
 
 SOURCE_TABLES = ["users", "transaction", "refund_detail"]
-PIPELINE_TABLES = ["signup_metrics", "sales_metrics", "valid_refund", "pipeline_watermark"]
+PIPELINE_TABLES = ["signup_metrics", "sales_metrics", "valid_refund", "pipeline_watermark", "refund_risk_score"]
 
 
 def reset_database(db, invalid_refund_csv: str = INVALID_REFUND_CSV) -> Dict[str, int]:

@@ -1,5 +1,5 @@
 """FastAPI application for ETL pipeline management."""
-from fastapi import FastAPI, HTTPException, BackgroundTasks
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from datetime import datetime
@@ -224,6 +224,65 @@ async def get_pipeline_history(pipeline_name: str, limit: int = 10):
         "pipeline": pipeline_name,
         "history": history,
         "summary": metrics["pipeline_metrics"].get(pipeline_name, {})
+    }
+
+
+@app.get("/refund-risk", tags=["Refund risk"])
+def get_refund_risk(days: int = Query(7, ge=1, le=365), limit: int = Query(10, ge=1, le=100)):
+    """Refunds the rule approved (or has not decided) that the risk model rates highest.
+
+    Scores are refreshed by `python main.py refund-risk` or Dagster's warehouse job.
+    """
+    import json as _json
+    from src.ml.refund_risk import HIGH_RISK, load_model_info
+    from src.pipeline.state import ensure_schema
+
+    try:
+        ensure_schema(DatabaseConnection)
+        since = "raised_at >= NOW() - INTERVAL %s DAY AND rule_decision IN ('accepted', 'pending')"
+        summary = DatabaseConnection.execute_query(
+            f"""SELECT COUNT(*) AS reviewed,
+                       COALESCE(SUM(risk_score >= %s), 0) AS high_risk,
+                       COALESCE(SUM(CASE WHEN risk_score >= %s THEN claimed_amount END), 0) AS high_risk_amount,
+                       MAX(scored_at) AS scored_at
+                FROM refund_risk_score WHERE {since}""",
+            (HIGH_RISK, HIGH_RISK, days), fetch=True, fetch_all=False,
+        )
+        rows = DatabaseConnection.execute_query(
+            f"""SELECT ticket_id, transaction_id, user_id, raised_at, claimed_amount, price,
+                       risk_score, risk_level, reasons, rule_decision
+                FROM refund_risk_score WHERE {since}
+                ORDER BY risk_score DESC, raised_at DESC LIMIT %s""",
+            (days, limit), fetch=True,
+        ) or []
+    except Exception as e:
+        logger.error(f"Refund risk query failed: {e}")
+        raise HTTPException(status_code=503, detail="Refund risk scores unavailable")
+
+    for row in rows:
+        row["reasons"] = _json.loads(row["reasons"])
+    info = load_model_info()
+    model = None
+    if info:
+        newer = info["evaluation"]["newer_tickets"]
+        model = {
+            "version": info["version"],
+            "trained_at": info["trained_at"],
+            "precision": newer["model"]["precision"],
+            "recall": newer["model"]["recall"],
+            "rule_recall": newer["rule"]["recall"],
+            "auc": newer["model"]["auc"],
+        }
+    return {
+        "model": model,
+        "window_days": days,
+        "summary": {
+            "reviewed": int(summary["reviewed"] or 0),
+            "high_risk": int(summary["high_risk"] or 0),
+            "high_risk_amount": int(summary["high_risk_amount"] or 0),
+            "scored_at": summary["scored_at"],
+        },
+        "tickets": rows,
     }
 
 
