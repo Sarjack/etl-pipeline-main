@@ -26,7 +26,6 @@ tickets as (
 
 select
     u.user_id,
-    u.user_name,
     u.channel,
     u.is_prime,
     u.signed_up_at,

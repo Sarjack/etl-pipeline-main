@@ -31,3 +31,6 @@ grpcio-health-checking<1.86
 # Machine learning
 scikit-learn>=1.5,<2
 joblib>=1.4
+
+# Questions in plain English (talks to a local Ollama server)
+requests>=2.31

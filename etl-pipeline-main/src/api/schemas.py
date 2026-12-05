@@ -94,3 +94,9 @@ class ErrorResponse(BaseModel):
     error: str
     detail: Optional[str] = None
     timestamp: str = Field(default_factory=lambda: datetime.utcnow().isoformat() + "Z")
+
+
+class AskRequest(BaseModel):
+    """A question about the shop's data, in plain English."""
+    question: str = Field(..., min_length=3, max_length=500,
+                          examples=["Which signup channel brings the most Prime members?"])

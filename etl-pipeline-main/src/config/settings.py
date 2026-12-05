@@ -60,6 +60,15 @@ class PipelineConfig:
 
 
 @dataclass
+class AIConfig:
+    """Local LLM (Ollama) used to answer questions about the data."""
+    ollama_url: str = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+    model: str = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:3b")
+    # The first request after a restart loads the model, which can take a minute or more
+    timeout_seconds: int = int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180"))
+
+
+@dataclass
 class WarehouseConfig:
     """DuckDB analytics warehouse configuration."""
     path: str = str(
@@ -82,6 +91,7 @@ class Config:
     pipeline: PipelineConfig = None
     logging: LoggingConfig = None
     warehouse: WarehouseConfig = None
+    ai: AIConfig = None
 
     def __post_init__(self):
         self.db = DatabaseConfig()
@@ -89,6 +99,7 @@ class Config:
         self.pipeline = PipelineConfig()
         self.logging = LoggingConfig()
         self.warehouse = WarehouseConfig()
+        self.ai = AIConfig()
 
 
 # Global config instance

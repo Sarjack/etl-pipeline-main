@@ -205,6 +205,61 @@
             color: #a4a4a4;
         }
         .over-claim { color: #ff6b7a; }
+        .ask-row {
+            display: flex;
+            gap: 10px;
+        }
+        .ask-input {
+            flex: 1;
+            padding: 10px 14px;
+            border-radius: 8px;
+            border: 1px solid rgba(255,255,255,0.2);
+            background: rgba(0,0,0,0.3);
+            color: #fff;
+            font-size: 0.95rem;
+        }
+        .ask-input:focus { outline: 2px solid #00d4ff; }
+        .chips {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin: 12px 0;
+        }
+        .chip {
+            padding: 5px 12px;
+            border-radius: 14px;
+            border: 1px solid rgba(0, 212, 255, 0.4);
+            background: transparent;
+            color: #00d4ff;
+            font-size: 0.8rem;
+            cursor: pointer;
+        }
+        .chip:hover { background: rgba(0, 212, 255, 0.1); }
+        .ask-meta {
+            color: #a4a4a4;
+            font-size: 0.85rem;
+            margin: 10px 0;
+        }
+        .ask-error { color: #ff6b7a; }
+        .ask-sql {
+            margin-top: 10px;
+            color: #a4a4a4;
+            font-size: 0.85rem;
+        }
+        .ask-sql pre {
+            background: rgba(0,0,0,0.3);
+            border-radius: 8px;
+            padding: 12px;
+            margin-top: 6px;
+            overflow-x: auto;
+            font-family: 'Monaco', 'Menlo', monospace;
+            color: #e4e4e4;
+            white-space: pre-wrap;
+        }
+        .ask-results {
+            max-height: 360px;
+            overflow: auto;
+        }
     </style>
 </head>
 <body>
@@ -289,6 +344,26 @@
                     <small>Records: <span id="refundRecords">0</span></small>
                 </div>
             </div>
+        </div>
+
+        <div class="card" style="margin-top: 20px;">
+            <div class="card-header">
+                <span class="card-title">Ask your data: a local LLM writes the SQL, you see the answer and the query</span>
+                <span class="refresh-info" id="askStatus"></span>
+            </div>
+            <form class="ask-row" onsubmit="askQuestion(); return false;">
+                <input class="ask-input" id="askInput" maxlength="500" autocomplete="off"
+                       placeholder="e.g. Which signup channel has the highest share of Prime members?">
+                <button class="btn btn-primary" id="askButton" type="submit">Ask</button>
+            </form>
+            <div class="chips">
+                <button class="chip" type="button">Which signup channel has the highest share of Prime members?</button>
+                <button class="chip" type="button">On which day were the most Samsung units sold?</button>
+                <button class="chip" type="button">On which day were there the most signups without a recorded source?</button>
+                <button class="chip" type="button">What is the most common reason for rejecting a refund?</button>
+                <button class="chip" type="button">How many customers have asked for a refund on more than half of their purchases?</button>
+            </div>
+            <div id="askResult"></div>
         </div>
 
         <div class="card" style="margin-top: 20px;">
@@ -549,6 +624,71 @@
                 tbody.innerHTML = '<tr><td colspan="6">Refund risk scores unavailable.</td></tr>';
             }
         }
+
+        async function fetchAskStatus() {
+            const el = document.getElementById('askStatus');
+            try {
+                const s = await (await fetch(`${API_URL}/ask/status`)).json();
+                el.textContent = s.model_ready ? `Model: ${s.model} (local)` : s.hint;
+                el.className = s.model_ready ? 'refresh-info' : 'refresh-info ask-error';
+            } catch (error) {
+                el.textContent = '';
+            }
+        }
+
+        function renderAnswer(a) {
+            const sql = a.sql
+                ? `<details class="ask-sql"${a.error ? ' open' : ''}><summary>SQL the model wrote</summary><pre>${escapeHtml(a.sql)}</pre></details>`
+                : '';
+            if (a.error) {
+                return `<div class="ask-meta ask-error">Could not answer: ${escapeHtml(a.error)}</div>${sql}`;
+            }
+            const head = a.columns.map(c => `<th>${escapeHtml(c)}</th>`).join('');
+            const body = a.rows.map(r => `<tr>${r.map(v => {
+                const shown = typeof v === 'number' ? v.toLocaleString() : (v ?? '');
+                return `<td>${escapeHtml(shown)}</td>`;
+            }).join('')}</tr>`).join('');
+            const rows = a.rows.length === 1 ? '1 row' : `${a.rows.length} rows${a.truncated ? ' (first 200)' : ''}`;
+            const retry = a.attempts > 1 ? ', fixed its SQL after an error' : '';
+            return `<div class="ask-meta">${rows} in ${a.seconds} s${retry}</div>
+                <div class="ask-results"><table class="metrics-table"><thead><tr>${head}</tr></thead>
+                <tbody>${body || '<tr><td>No rows</td></tr>'}</tbody></table></div>${sql}`;
+        }
+
+        async function askQuestion() {
+            const input = document.getElementById('askInput');
+            const button = document.getElementById('askButton');
+            const out = document.getElementById('askResult');
+            const question = input.value.trim();
+            if (question.length < 3) return;
+
+            button.disabled = true;
+            button.textContent = 'Thinking...';
+            out.innerHTML = '<div class="ask-meta">Writing and running a query... '
+                + '(the first question after a restart loads the model and can take a minute)</div>';
+            try {
+                const response = await fetch(`${API_URL}/ask`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ question })
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const answer = await response.json();
+                out.innerHTML = renderAnswer(answer);
+                addLog(answer.error ? 'warning' : 'info', `Asked: ${escapeHtml(question)}`);
+            } catch (error) {
+                out.innerHTML = `<div class="ask-meta ask-error">Request failed: ${escapeHtml(error.message)}</div>`;
+            } finally {
+                button.disabled = false;
+                button.textContent = 'Ask';
+            }
+        }
+
+        document.querySelectorAll('.chip').forEach(chip => chip.addEventListener('click', () => {
+            document.getElementById('askInput').value = chip.textContent;
+            askQuestion();
+        }));
+        fetchAskStatus();
 
         async function refreshData() {
             await Promise.all([fetchStatus(), fetchMetrics(), fetchRefundRisk()]);
