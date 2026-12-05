@@ -13,7 +13,8 @@ from src.api.schemas import (
     MetricsResponse,
     HealthResponse,
     PipelineResult,
-    PipelineStatus
+    PipelineStatus,
+    AskRequest
 )
 from src.api.pipeline_manager import get_pipeline_manager
 from src.utils.database import DatabaseConnection
@@ -284,6 +285,24 @@ def get_refund_risk(days: int = Query(7, ge=1, le=365), limit: int = Query(10, g
         },
         "tickets": rows,
     }
+
+
+@app.get("/ask/status", tags=["Ask"])
+def get_ask_status():
+    """Whether the local LLM (Ollama) is running and its model is downloaded."""
+    from src.ai.ask import ollama_status
+    return ollama_status()
+
+
+@app.post("/ask", tags=["Ask"])
+def post_ask(request: AskRequest):
+    """Answer a question with the local LLM: it writes SQL over the analytics marts.
+
+    The SQL is checked (one SELECT, marts only) and run read-only. The answer
+    includes the SQL so it can be checked.
+    """
+    from src.ai.ask import ask
+    return ask(request.question).to_dict()
 
 
 @app.get("/dashboard", tags=["Dashboard"])

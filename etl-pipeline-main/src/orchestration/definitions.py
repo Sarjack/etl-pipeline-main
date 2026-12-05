@@ -9,6 +9,7 @@ Start the UI from the project folder:
 import os
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 from dagster import (
@@ -169,7 +170,9 @@ if not dbt_project.manifest_path.exists():
 @dbt_assets(manifest=dbt_project.manifest_path, project=dbt_project)
 def analytics_dbt_models(context: AssetExecutionContext, dbt: DbtCliResource):
     """Build the dbt models and run their tests (tests appear as asset checks)."""
-    yield from dbt.cli(["build"], context=context).stream()
+    # A temporary target folder: otherwise every run leaves ~3 MB in analytics/target
+    with tempfile.TemporaryDirectory(prefix="dbt-run-", ignore_cleanup_errors=True) as target:
+        yield from dbt.cli(["build"], context=context, target_path=Path(target)).stream()
 
 
 # --- Refund risk model --------------------------------------------------------------

@@ -109,6 +109,9 @@ python main.py warehouse
 
 # Train the refund risk model and score tickets (see Refund Risk Model)
 python main.py refund-risk
+
+# Ask questions in plain English (needs Ollama, see Ask Your Data)
+python main.py ask "Which channel brings the most Prime members?"
 ```
 
 ### 5. Access the Application
@@ -224,6 +227,40 @@ python main.py refund-risk --no-retrain  # score with the saved model
 Of the 42 abusive tickets in the newer set that the rule approved, the model flags 35. Risk levels: high from 0.7, medium from 0.4.
 
 **Caveat:** these numbers come from synthetic data with patterns planted on purpose (abusers refund within 6 hours, normal customers after 1 to 44), so they are far better than a real shop would see. The method (point-in-time features, time-based and unseen-customer evaluation, comparison with the rule) is what carries over. The model, its coefficients and the evaluation are saved in `warehouse/models/` (`refund_risk.json` is readable).
+
+## Ask Your Data (local LLM)
+
+The dashboard's **Ask your data** box answers questions in plain English, such as "Which signup channel has the highest share of Prime members?". A small LLM running on your own machine writes the SQL; the app checks and runs it, and shows the answer together with the SQL so it can be verified. Nothing leaves the machine.
+
+**Setup (once):**
+
+```powershell
+winget install --id Ollama.Ollama -e   # free, runs as a background service on port 11434
+ollama pull qwen2.5-coder:3b           # ~2 GB; fits a 4 GB GPU, also runs on CPU (slower)
+```
+
+`start_demo.ps1` starts Ollama if needed and loads the model in the background. Without Ollama the box says how to start it, and the rest of the demo works.
+
+```bash
+python main.py ask "On which day were the most Samsung units sold?"
+python main.py ask-eval     # score the model on questions with known answers
+```
+
+API: `POST /ask` with `{"question": "..."}`, and `GET /ask/status`. Change the model with `OLLAMA_MODEL` in `.env`.
+
+**How it works**
+
+1. The prompt describes the four marts: columns, types, the descriptions from the dbt docs, and the values of short text columns (channels, categories, decisions).
+2. The model replies with one SQL query.
+3. Guardrails check it before it runs:
+   - exactly one statement, and a `SELECT`;
+   - every table it reads must be a mart. DuckDB resolves views to their tables, so a staging view over raw data is caught too. The marts hold no names or emails;
+   - it runs on a read-only connection with file and network access switched off, returns at most 200 rows and is cancelled after 10 seconds.
+4. If the SQL fails a check or errors, the error goes back to the model for one more try.
+
+**How good is it?** `ask-eval` asks 15 questions with hand-written reference queries, most about the patterns planted in the demo data. An answer passes when it has the right rows and values. With `qwen2.5-coder:3b` on a GTX 1650: **14 of 15 correct, about 1.4 seconds per question** (the first question after a restart loads the model, a few seconds more).
+
+The miss is typical of small models: asked for the average revenue per day, it averaged the rows of `fct_daily_sales`, which has one row per day and brand, instead of daily totals. Answers come with their SQL for exactly this reason. The prompt carries one general rule about this, but it was not tuned until every test passed, since that would only teach it the test.
 
 ## Orchestration (Dagster)
 

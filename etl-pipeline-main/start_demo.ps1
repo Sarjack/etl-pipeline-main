@@ -133,6 +133,36 @@ if ($WithDagster) {
     }
 }
 
+# 5. Local LLM for "Ask your data" (optional: the rest of the demo works without it)
+$ollamaUrl = "http://127.0.0.1:11434"
+$model = "qwen2.5-coder:3b"
+$envFile = Join-Path $root ".env"
+if (Test-Path $envFile) {
+    foreach ($line in Get-Content $envFile) {
+        if ($line -match '^\s*OLLAMA_MODEL\s*=\s*(.+)$') { $model = $Matches[1].Trim() }
+    }
+}
+function Test-Ollama { try { Invoke-RestMethod "$ollamaUrl/api/version" -TimeoutSec 2 | Out-Null; $true } catch { $false } }
+if (-not (Test-Ollama)) {
+    $ollama = Join-Path $env:LOCALAPPDATA "Programs\Ollama\ollama.exe"
+    if (Test-Path $ollama) {
+        Start-Process -FilePath $ollama -ArgumentList "serve" -WindowStyle Hidden
+        try { Wait-Until { Test-Ollama } "Ollama" 30 } catch { }
+    }
+}
+if (Test-Ollama) {
+    # Load the model now, in the background, so the first question is fast. The
+    # command is passed encoded: quotes inside a plain -Command get stripped.
+    $preload = @{ model = $model; keep_alive = "30m" } | ConvertTo-Json -Compress
+    $command = "Invoke-RestMethod '$ollamaUrl/api/generate' -Method Post -ContentType 'application/json' " +
+               "-Body '$preload' -TimeoutSec 300 | Out-Null"
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command))
+    Start-Process -FilePath "powershell.exe" -WindowStyle Hidden -ArgumentList "-NoProfile", "-EncodedCommand", $encoded
+    Write-Host "Ollama      running, loading $model in the background"
+} else {
+    Write-Host "Ollama      not running: 'Ask your data' is unavailable (install: winget install Ollama.Ollama)"
+}
+
 $health = Invoke-RestMethod "$apiUrl/health"
 Write-Host "Health      $($health.status), database $($health.database)"
 Write-Host ""

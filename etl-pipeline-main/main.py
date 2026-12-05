@@ -201,6 +201,41 @@ def refund_risk(retrain: bool = True) -> bool:
     return True
 
 
+def ask_question(question: str) -> bool:
+    """Answer a question about the data with the local LLM."""
+    from src.ai.ask import ask
+
+    answer = ask(question)
+    print(answer.sql or "(no SQL)")
+    print()
+    if not answer.ok:
+        print(f"Error: {answer.error}")
+        return False
+    print(" | ".join(answer.columns))
+    for row in answer.rows[:20]:
+        print(" | ".join(str(v) for v in row))
+    more = " (more not shown)" if answer.truncated or len(answer.rows) > 20 else ""
+    print(f"{len(answer.rows)} rows{more}, {answer.seconds:.1f} s, {answer.attempts} attempt(s), {answer.model}")
+    return True
+
+
+def ask_eval() -> bool:
+    """Score the local LLM on questions with known answers."""
+    from src.ai.eval_ask import evaluate
+
+    def show(case, answer, passed):
+        mark = "PASS" if passed else "FAIL"
+        print(f"  {mark}  {answer.seconds:5.1f}s  {case.question}")
+        if not passed:
+            print(f"        sql: {' '.join((answer.sql or '').split())}")
+            print(f"        got: {answer.rows[:3] if answer.ok else answer.error}")
+
+    result = evaluate(on_result=show)
+    print(f"{result['passed']}/{result['total']} correct ({result['accuracy']:.0%}) with {result['model']}, "
+          f"{result['needed_retry']} needed a retry, {result['average_seconds']} s per question")
+    return True
+
+
 def demo_reset(confirmed: bool, days: int = 90, seed: int = 42):
     """Reset, backfill history and process it: a known starting point for demos."""
     reset(confirmed)
@@ -233,6 +268,8 @@ Examples:
   python main.py warehouse --docs       # Load DuckDB, build dbt models + tests, generate docs
   python main.py warehouse-docs         # Browse the dbt docs at http://localhost:8080
   python main.py refund-risk            # Train + evaluate the refund risk model, score tickets
+  python main.py ask "Which channel brings the most Prime members?"   # local LLM (Ollama)
+  python main.py ask-eval               # Score the LLM on questions with known answers
 """
     )
 
@@ -290,6 +327,12 @@ Examples:
     risk_parser = subparsers.add_parser("refund-risk", help="Train the refund risk model and score tickets")
     risk_parser.add_argument("--no-retrain", action="store_true", help="Score with the saved model")
 
+    # Questions in plain English
+    ask_parser = subparsers.add_parser("ask", help="Ask a question about the data (local LLM)")
+    ask_parser.add_argument("question", nargs="+", help="The question")
+    subparsers.add_parser("ask-eval", help="Score the local LLM on questions with known answers")
+
+
     args = parser.parse_args()
 
     if not args.command:
@@ -316,6 +359,11 @@ Examples:
             sys.exit(1)
     elif args.command == "warehouse-docs":
         serve_warehouse_docs(args.port)
+    elif args.command == "ask":
+        if not ask_question(" ".join(args.question)):
+            sys.exit(1)
+    elif args.command == "ask-eval":
+        ask_eval()
     elif args.command == "refund-risk":
         if not refund_risk(retrain=not args.no_retrain):
             sys.exit(1)
