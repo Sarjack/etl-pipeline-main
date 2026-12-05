@@ -1,33 +1,10 @@
 """Tests for the DuckDB warehouse loader and the dbt project."""
-from datetime import datetime
-
 import duckdb
 import pandas as pd
-import pytest
 
 from src.data_generator.backfill import build_backfill
-from src.warehouse import load_warehouse, run_dbt
-
-END = datetime(2026, 12, 5, 22, 0)
-
-
-def rows_as_dicts(rows, columns):
-    return [dict(zip(columns, row)) for row in rows]
-
-
-def fake_mysql(data=None):
-    """fetch_rows stand-in that serves backfill rows for the shop tables."""
-    def fetch(query):
-        if data is None:
-            return []
-        if "FROM users" in query:
-            return rows_as_dicts(data.users, ["user_id", "user_email", "user_name", "source", "is_prime", "signup_time"])
-        if "FROM `transaction`" in query:
-            return rows_as_dicts(data.transactions, ["transaction_id", "user_id", "product_id", "transaction_time", "price"])
-        if "FROM refund_detail" in query:
-            return rows_as_dicts(data.tickets, ["ticket_id", "user_name", "transaction_id", "transaction_amount", "ticket_raise_time"])
-        return []
-    return fetch
+from src.warehouse import load_warehouse
+from tests.helpers import END, fake_mysql
 
 
 def test_empty_sources_still_get_typed_tables(tmp_path):
@@ -53,17 +30,6 @@ def test_reload_replaces_previous_snapshot(tmp_path):
     with duckdb.connect(path) as con:
         assert con.execute("select count(*) from raw.users").fetchone()[0] == 0
     assert counts["users"] == 0
-
-
-@pytest.fixture(scope="module")
-def built_warehouse(tmp_path_factory):
-    """Load 40 days of generated history and run the full dbt build on it."""
-    tmp = tmp_path_factory.mktemp("warehouse")
-    path = str(tmp / "wh.duckdb")
-    data = build_backfill(pd.read_csv("dataset/product_table.csv"), days=40, seed=3, end=END)
-    load_warehouse(fake_mysql(data), path, rejected_csv=str(tmp / "missing.csv"))
-    ok = run_dbt(["build"], path, ["--target-path", str(tmp / "target"), "--log-path", str(tmp / "logs")])
-    return ok, path, data
 
 
 def test_dbt_build_passes(built_warehouse):
