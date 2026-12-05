@@ -63,4 +63,7 @@ logs/
 invalid_refund_request/invalid_refund_data.csv
 
 # Generated demo data
-generated/
+/generated/
+
+# DuckDB analytics warehouse (generated)
+/warehouse/

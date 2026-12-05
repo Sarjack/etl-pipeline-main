@@ -14,3 +14,8 @@ pyyaml>=6.0
 
 # Scheduling
 schedule>=1.2.0
+
+# Analytics warehouse
+duckdb>=1.1
+dbt-core>=1.10,<2
+dbt-duckdb>=1.9,<2

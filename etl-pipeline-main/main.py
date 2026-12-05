@@ -129,6 +129,39 @@ def reset(confirmed: bool):
     print("Reset complete. Rows removed: " + ", ".join(f"{t}={n}" for t, n in removed.items()))
 
 
+def build_warehouse(skip_dbt: bool = False, docs: bool = False) -> bool:
+    """Copy MySQL data into DuckDB and build the dbt models and tests."""
+    from src.config.settings import config
+    from src.utils.database import DatabaseConnection
+    from src.warehouse import load_warehouse, run_dbt
+
+    DatabaseConnection.initialize_pool()
+    path = config.warehouse.path
+    counts = load_warehouse(
+        lambda query: DatabaseConnection.execute_query(query, fetch=True, fetch_all=True),
+        path,
+    )
+    print(f"\nLoaded warehouse {path}")
+    print("  " + ", ".join(f"{table}={rows}" for table, rows in counts.items()))
+    if skip_dbt:
+        return True
+
+    print("\nBuilding dbt models and running tests...")
+    ok = run_dbt(["build"], path)
+    if ok and docs:
+        ok = run_dbt(["docs", "generate"], path)
+        print("Docs generated: run 'python main.py warehouse-docs' to browse them")
+    return ok
+
+
+def serve_warehouse_docs(port: int = 8080):
+    """Serve the dbt documentation site (blocks until stopped)."""
+    from src.config.settings import config
+    from src.warehouse import run_dbt
+
+    run_dbt(["docs", "serve", "--port", str(port)], config.warehouse.path)
+
+
 def demo_reset(confirmed: bool, days: int = 90, seed: int = 42):
     """Reset, backfill history and process it: a known starting point for demos."""
     reset(confirmed)
@@ -137,6 +170,8 @@ def demo_reset(confirmed: bool, days: int = 90, seed: int = 42):
     print("Processing history (full refresh)...")
     results = run_all_pipelines(full_refresh=True)
     if any(r["status"] != "success" for r in results):
+        sys.exit(1)
+    if not build_warehouse():
         sys.exit(1)
 
 
@@ -155,6 +190,8 @@ Examples:
   python main.py backfill --days 90     # Generate 90 days of history with planted patterns
   python main.py reset --yes            # Empty all shop and pipeline tables
   python main.py demo-reset --yes       # Reset + backfill + process: known demo state
+  python main.py warehouse --docs       # Load DuckDB, build dbt models + tests, generate docs
+  python main.py warehouse-docs         # Browse the dbt docs at http://localhost:8080
 """
     )
 
@@ -201,6 +238,13 @@ Examples:
     demo_parser.add_argument("--days", type=int, default=90, help="Days of history (default: 90)")
     demo_parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
 
+    # Analytics warehouse
+    wh_parser = subparsers.add_parser("warehouse", help="Load DuckDB and build the dbt models")
+    wh_parser.add_argument("--skip-dbt", action="store_true", help="Only load the raw tables")
+    wh_parser.add_argument("--docs", action="store_true", help="Also generate the dbt docs site")
+    docs_parser = subparsers.add_parser("warehouse-docs", help="Serve the dbt docs site")
+    docs_parser.add_argument("--port", type=int, default=8080, help="Port (default: 8080)")
+
     args = parser.parse_args()
 
     if not args.command:
@@ -222,6 +266,11 @@ Examples:
         reset(args.yes)
     elif args.command == "demo-reset":
         demo_reset(args.yes, args.days, args.seed)
+    elif args.command == "warehouse":
+        if not build_warehouse(args.skip_dbt, args.docs):
+            sys.exit(1)
+    elif args.command == "warehouse-docs":
+        serve_warehouse_docs(args.port)
 
 
 if __name__ == "__main__":

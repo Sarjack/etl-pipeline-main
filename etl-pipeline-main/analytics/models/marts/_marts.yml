@@ -1,0 +1,73 @@
+version: 2
+
+models:
+  - name: fct_daily_sales
+    description: Units sold and revenue per day, category and brand.
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [sale_date, category, brand]
+    columns:
+      - name: sale_date
+        data_tests: [not_null]
+      - name: units
+        data_tests: [not_null]
+      - name: revenue
+        description: Sum of prices paid.
+      - name: discounted_units
+        description: Units sold below list price (promotions).
+
+  - name: fct_daily_signups
+    description: Signups and Prime signups per day and acquisition channel.
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            combination_of_columns: [signup_date, channel]
+    columns:
+      - name: prime_rate
+        description: Share of signups that took Prime.
+      - name: untracked_signups
+        description: Signups with no recorded source (counted as Organic). A spike points to broken tracking.
+
+  - name: dim_customers
+    description: One row per customer with purchase and refund behaviour over their whole history.
+    columns:
+      - name: user_id
+        data_tests: [unique, not_null]
+      - name: refund_rate
+        description: Share of the customer's purchases with at least one refund request.
+      - name: inflated_claims
+        description: Refund tickets claiming more than the price paid.
+      - name: repeat_tickets
+        description: Extra tickets filed for a purchase that already had one.
+      - name: median_hours_to_refund
+        description: Typical time between purchase and refund request.
+
+  - name: ml_refund_features
+    description: >
+      Training and scoring table for the refund risk model: one row per refund
+      ticket. Customer history columns (prior_*) only count events before the
+      ticket was raised, so there is no look-ahead leakage. decision is what the
+      rule-based pipeline did, not a ground-truth fraud label.
+    columns:
+      - name: ticket_id
+        data_tests: [unique, not_null]
+      - name: transaction_found
+        description: False when the ticket references a transaction that does not exist (mistyped ID).
+      - name: claim_ratio
+        description: Claimed amount divided by price paid; above 1 is an inflated claim.
+      - name: hours_since_purchase
+        description: Time from purchase to ticket.
+      - name: is_repeat_ticket
+        description: Another ticket for the same purchase was raised earlier.
+      - name: prior_purchases
+        description: Customer's purchases before this ticket (includes the refunded one).
+      - name: prior_refund_tickets
+        description: Customer's refund tickets before this ticket.
+      - name: prior_refund_rate
+        description: prior_refund_tickets / prior_purchases.
+      - name: decision
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["accepted", "rejected", "pending"]

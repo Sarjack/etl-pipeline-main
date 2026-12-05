@@ -1,0 +1,28 @@
+version: 2
+
+sources:
+  - name: raw
+    description: >
+      Snapshot copied from MySQL and the pipeline's files by `python main.py warehouse`
+      (src/warehouse/loader.py). Replaced in full on every load.
+    tables:
+      - name: users
+        description: Shop users (MySQL `users`).
+      - name: transactions
+        description: Purchases (MySQL `transaction`).
+      - name: refund_tickets
+        description: Refund requests raised by customers (MySQL `refund_detail`).
+      - name: products
+        description: Product catalogue (dataset/product_table.csv).
+      - name: valid_refunds
+        description: Refund tickets the refund pipeline accepted (MySQL `valid_refund`).
+      - name: rejected_refunds
+        description: Refund tickets the refund pipeline rejected, with the reason (invalid refund CSV).
+      - name: signup_metrics
+        description: Signup counts per time bucket computed by the user pipeline.
+      - name: sales_metrics
+        description: Units and revenue per time bucket computed by the transaction pipeline.
+      - name: pipeline_watermarks
+        description: How far each pipeline has processed.
+      - name: load_log
+        description: Row counts and time of the last warehouse load.

@@ -38,6 +38,7 @@ etlpipeline-main/
 │   └── config/                     # Configuration
 │       └── settings.py             # Environment config
 ├── data_generator/                 # Test data generators
+├── analytics/                      # dbt project (DuckDB warehouse models + tests)
 ├── dashboard/
 │   └── index.html                  # Monitoring dashboard
 ├── dataset/
@@ -105,6 +106,9 @@ python main.py generate --users 100 --transactions 25 --refunds 10
 
 # Load 90 days of history with planted patterns (see Local Demo)
 python main.py demo-reset --yes
+
+# Build the analytics warehouse (DuckDB + dbt, see Analytics Warehouse)
+python main.py warehouse
 ```
 
 ### 5. Access the Application
@@ -156,6 +160,43 @@ For live activity during a demo, add data and process it:
 ```bash
 python main.py generate --users 20 --transactions 10 --refunds 3
 python main.py run all
+```
+
+---
+
+## Analytics Warehouse
+
+The shop database is built for running the shop, not for analysis. `python main.py warehouse` copies it, along with the product catalogue and the refund decisions, into a [DuckDB](https://duckdb.org) file (`warehouse/analytics.duckdb`) and builds tested [dbt](https://www.getdbt.com) models on top.
+
+```bash
+python main.py warehouse          # load DuckDB + dbt build (models and tests)
+python main.py warehouse --docs   # ...and generate the documentation site
+python main.py warehouse-docs     # browse the docs and lineage graph at http://localhost:8080
+```
+
+`demo-reset` builds the warehouse too. The dbt project is in `analytics/`:
+
+| Layer | Models | Purpose |
+|-------|--------|---------|
+| staging | `stg_users`, `stg_transactions`, `stg_products`, `stg_refund_tickets`, `stg_refund_decisions` | One cleaned, renamed view per source |
+| intermediate | `int_transactions_enriched`, `int_refund_tickets_enriched` | Purchases and tickets joined with product, customer and decision |
+| marts | `fct_daily_sales`, `fct_daily_signups`, `dim_customers` | Reporting tables |
+| marts | `ml_refund_features` | One row per refund ticket: training table for a refund risk model |
+
+`ml_refund_features` is point-in-time: customer history columns (`prior_*`) only count events before the ticket was raised, so a model never learns from information it would not have had when deciding.
+
+The dbt tests (38) check keys, relationships and allowed values. Some are specific to this project:
+
+- dbt's sales and signup totals match the pipeline's own `sales_metrics` and `signup_metrics` for every finished time bucket (two independent calculations must agree)
+- every ticket the refund pipeline has processed has a decision
+- `ml_refund_features` has no look-ahead (a customer's first ticket has no earlier tickets, prior counts never exceed lifetime totals)
+
+To query the warehouse directly, open the file with the DuckDB CLI or Python while no dbt run is in progress (DuckDB allows one writer at a time):
+
+```python
+import duckdb
+con = duckdb.connect("warehouse/analytics.duckdb", read_only=True)
+con.sql("select * from marts.fct_daily_signups order by signup_date desc limit 10").show()
 ```
 
 ---
