@@ -44,7 +44,6 @@ etlpipeline-main/
 │   └── index.html                  # Monitoring dashboard
 ├── dataset/
 │   └── product_table.csv           # Product catalog
-├── config.yaml                     # YAML configuration
 ├── .env.example                    # Environment template
 ├── requirements.txt                # Python dependencies
 ├── Dockerfile                      # Container definition
@@ -60,7 +59,7 @@ etlpipeline-main/
 ### 1. Prerequisites
 
 - For the demo: Docker (see Local Demo), nothing else
-- For development: Python 3.12+ and MySQL 8+ or MariaDB 10.4+
+- For development: Python 3.12+, and Docker for the database
 
 ### 2. Local Setup
 
@@ -77,15 +76,18 @@ pip install -r requirements.txt
 
 # Copy and configure environment
 cp .env.example .env
-# Edit .env with your database credentials
+# The defaults use the Docker database (see step 3)
 ```
 
 ### 3. Database Setup
 
+The database runs in Docker, also when you run the Python code directly:
+
 ```bash
-mysql -u root -p -e "CREATE DATABASE IF NOT EXISTS website;"
-mysql -u root -p website < website_dump.sql
+docker compose up -d mysql   # MariaDB on localhost:3307; creates the source tables on first start
 ```
+
+The defaults in `.env.example` point at it (port `3307`, user `root`, password `etl-demo`).
 
 ### 4. Run the Application
 
@@ -167,7 +169,7 @@ docker compose exec api python main.py ask "Which brand sold the most units?"
 
 Ports and the password can be changed with `API_HOST_PORT`, `DAGSTER_HOST_PORT`, `MYSQL_HOST_PORT` and `DB_PASSWORD` (environment variables or a `.env` file next to `docker-compose.yml`).
 
-**Without Docker** (development): follow Quick Start with your own MySQL or MariaDB, then use the same commands directly, e.g. `python main.py demo-reset --yes` and `python main.py api`. Dagster: see Orchestration.
+**Running the Python code directly** (development): start only the database with `docker compose up -d mysql`, then run commands with your local Python, e.g. `python main.py demo-reset --yes` and `python main.py api` (Quick Start). Both ways use the same database. Stop the `api` and `dagster` containers first (`docker compose stop api dagster`) so the ports are free.
 
 ### Generated history
 
@@ -305,7 +307,7 @@ The miss is typical of small models: asked for the average revenue per day, it a
 
 [Dagster](https://dagster.io) runs the pipelines and the warehouse build on a schedule and keeps a history of every run.
 
-In Docker it is the `dagster` service: http://localhost:3000. Without Docker, from the project folder:
+In Docker it is the `dagster` service: http://localhost:3000. To run it with your local Python instead (stop the container first), from the project folder:
 
 ```bash
 export DAGSTER_HOME="$PWD/dagster_home"     # Windows PowerShell: $env:DAGSTER_HOME = "$PWD\dagster_home"
@@ -346,9 +348,9 @@ The dashboard's "Run" buttons and `python main.py run` still work alongside Dags
 | Variable      | Default     | Description         |
 |---------------|-------------|---------------------|
 | `DB_HOST`     | `localhost` | MySQL host          |
-| `DB_PORT`     | `3306`      | MySQL port          |
+| `DB_PORT`     | `3307`      | MySQL port          |
 | `DB_USER`     | `root`      | MySQL user          |
-| `DB_PASSWORD` | —           | MySQL password      |
+| `DB_PASSWORD` | `etl-demo`  | MySQL password      |
 | `DB_NAME`     | `website`   | Database name       |
 | `API_HOST`    | `0.0.0.0`   | API host            |
 | `API_PORT`    | `8000`      | API port            |
@@ -440,29 +442,7 @@ pipeline_watermark (pipeline_name, last_processed_at)
 
 ## Configuration
 
-Edit `config.yaml` or use environment variables:
-
-```yaml
-database:
-  host: localhost
-  port: 3306
-  pool_size: 5
-
-pipeline:
-  user:
-    interval_seconds: 30
-    time_range_minutes: 5
-  transaction:
-    interval_seconds: 60
-    time_range_minutes: 10
-  refund:
-    interval_seconds: 90
-    time_range_minutes: 30
-
-logging:
-  level: INFO
-  format: json
-```
+All settings come from environment variables or a `.env` file in the project folder (see `.env.example` and Environment Variables). The pipeline schedule and bucket size are in `src/config/settings.py`.
 
 ---
 
