@@ -102,6 +102,9 @@ python main.py run user -t 60           # reprocess the last 60 minutes
 
 # Generate test data
 python main.py generate --users 100 --transactions 25 --refunds 10
+
+# Load 90 days of history with planted patterns (see Local Demo)
+python main.py demo-reset --yes
 ```
 
 ### 5. Access the Application
@@ -112,6 +115,48 @@ python main.py generate --users 100 --transactions 25 --refunds 10
 | Dashboard     | http://localhost:8000/dashboard |
 | Swagger Docs  | http://localhost:8000/docs   |
 | ReDoc         | http://localhost:8000/redoc  |
+
+---
+
+## Local Demo
+
+One command starts everything on Windows with XAMPP: MySQL, the API and the dashboard.
+
+```powershell
+.\start_demo.ps1 -Reset   # start MySQL + API, load 90 days of history, open the dashboard
+.\start_demo.ps1          # start without touching the data
+.\reset_demo.ps1          # back to the known starting point
+.\stop_demo.ps1           # stop the API (add -IncludeMySQL to stop MySQL too)
+```
+
+The scripts use `venv\` and XAMPP at `C:\xampp` (change with `-XamppPath`). The reset is the same as:
+
+```bash
+python main.py demo-reset --yes   # reset --yes + backfill + run all --full-refresh
+python main.py backfill --days 90 --seed 42   # history only (tables must be empty)
+python main.py reset --yes                    # empty all shop and pipeline tables
+```
+
+### Generated history
+
+`backfill` writes about 90 days of shop history in a few seconds, from a fixed seed, so every reset gives the same data and patterns (counts can differ by a row or two because the history ends at the current minute). Patterns planted on purpose, for analytics and ML to find:
+
+- **Growth:** signups grow from about 40 to 70 a day; purchases grow with the customer base
+- **Weekly and daily rhythm:** more signups (x1.25) and purchases (x1.5) at weekends; evening peak
+- **Channel quality:** Instagram brings the most signups but few Prime members; Email brings few signups but many Prime members
+- **Promotion:** one week where Samsung is 15% cheaper and sells about 4x more
+- **Tracking outage:** two days where Facebook signups have no source recorded (they show up as Organic)
+- **Refund abuse:** about 2.5% of users refund most purchases, within hours, sometimes claiming more than they paid or filing duplicate tickets
+- **Ticket noise:** some tickets are late (over 48 hours) or reference a mistyped transaction ID
+
+`generated/backfill_manifest.json` records the exact dates, rates and the IDs of the refund abusers, so results can be checked against what was planted.
+
+For live activity during a demo, add data and process it:
+
+```bash
+python main.py generate --users 20 --transactions 10 --refunds 3
+python main.py run all
+```
 
 ---
 

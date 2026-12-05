@@ -92,6 +92,54 @@ def generate_data(users: int = 100, transactions: int = 25, refunds: int = 10):
     return result
 
 
+def backfill(days: int = 90, seed: int = 42):
+    """Generate shop history with planted patterns."""
+    import pandas as pd
+    from src.data_generator.backfill import build_backfill, write_backfill, save_manifest
+    from src.pipeline.state import ensure_schema
+    from src.utils.database import DatabaseConnection
+
+    DatabaseConnection.initialize_pool()
+    ensure_schema(DatabaseConnection)
+
+    data = build_backfill(pd.read_csv("dataset/product_table.csv"), days=days, seed=seed)
+    counts = write_backfill(DatabaseConnection, data)
+    manifest_path = save_manifest(data)
+
+    print()
+    print(f"Backfilled {days} days ({data.manifest['start']} -> {data.manifest['end']}), seed {seed}")
+    print(f"  {counts['users']} users, {counts['transactions']} transactions, "
+          f"{counts['refund_tickets']} refund tickets ({counts['refund_abusers']} refund abusers)")
+    print(f"  Planted patterns: {manifest_path}")
+    return data
+
+
+def reset(confirmed: bool):
+    """Empty all shop and pipeline tables."""
+    if not confirmed:
+        print("This deletes ALL users, transactions, refunds and pipeline results.")
+        print("Run again with --yes to confirm.")
+        sys.exit(1)
+
+    from src.data_generator.reset import reset_database
+    from src.utils.database import DatabaseConnection
+
+    DatabaseConnection.initialize_pool()
+    removed = reset_database(DatabaseConnection)
+    print("Reset complete. Rows removed: " + ", ".join(f"{t}={n}" for t, n in removed.items()))
+
+
+def demo_reset(confirmed: bool, days: int = 90, seed: int = 42):
+    """Reset, backfill history and process it: a known starting point for demos."""
+    reset(confirmed)
+    backfill(days, seed)
+    print()
+    print("Processing history (full refresh)...")
+    results = run_all_pipelines(full_refresh=True)
+    if any(r["status"] != "success" for r in results):
+        sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="ETL Pipeline for E-commerce Data Processing",
@@ -103,7 +151,10 @@ Examples:
   python main.py run all                # Run all pipelines (continues from the last run)
   python main.py run all --full-refresh # Reprocess all data from scratch
   python main.py run user -t 60         # Reprocess the last 60 minutes
-  python main.py generate --users 50    # Generate 50 test users
+  python main.py generate --users 50    # Generate 50 test users (live, one by one)
+  python main.py backfill --days 90     # Generate 90 days of history with planted patterns
+  python main.py reset --yes            # Empty all shop and pipeline tables
+  python main.py demo-reset --yes       # Reset + backfill + process: known demo state
 """
     )
 
@@ -137,6 +188,19 @@ Examples:
     gen_parser.add_argument("--transactions", "-tr", type=int, default=25, help="Number of transactions")
     gen_parser.add_argument("--refunds", "-r", type=int, default=10, help="Number of refunds")
 
+    # Backfill / reset commands
+    backfill_parser = subparsers.add_parser("backfill", help="Generate history with planted patterns")
+    backfill_parser.add_argument("--days", type=int, default=90, help="Days of history (default: 90)")
+    backfill_parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
+
+    reset_parser = subparsers.add_parser("reset", help="Empty all shop and pipeline tables")
+    reset_parser.add_argument("--yes", action="store_true", help="Confirm deleting all data")
+
+    demo_parser = subparsers.add_parser("demo-reset", help="Reset, backfill and process history")
+    demo_parser.add_argument("--yes", action="store_true", help="Confirm deleting all data")
+    demo_parser.add_argument("--days", type=int, default=90, help="Days of history (default: 90)")
+    demo_parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
+
     args = parser.parse_args()
 
     if not args.command:
@@ -152,6 +216,12 @@ Examples:
             run_pipeline(args.pipeline, args.time_range, args.full_refresh)
     elif args.command == "generate":
         generate_data(args.users, args.transactions, args.refunds)
+    elif args.command == "backfill":
+        backfill(args.days, args.seed)
+    elif args.command == "reset":
+        reset(args.yes)
+    elif args.command == "demo-reset":
+        demo_reset(args.yes, args.days, args.seed)
 
 
 if __name__ == "__main__":

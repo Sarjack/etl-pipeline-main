@@ -61,3 +61,6 @@ logs/
 
 # Invalid refund data (generated)
 invalid_refund_request/invalid_refund_data.csv
+
+# Generated demo data
+generated/

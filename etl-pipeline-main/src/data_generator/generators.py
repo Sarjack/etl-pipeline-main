@@ -2,7 +2,7 @@
 import uuid
 import random
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Tuple, List, Optional
 import pandas as pd
 from mysql.connector import Error as MySQLError
@@ -166,9 +166,20 @@ class RefundDataGenerator:
         self._cache_refresh_count = 0
 
     def _refresh_transactions_cache(self) -> List[Tuple[str, int]]:
-        """Refresh transactions cache from database."""
-        query = "SELECT transaction_id, price FROM transaction"
-        results = self.db.execute_query(query, fetch=True, fetch_all=True)
+        """Refresh transactions cache from database.
+
+        Prefers purchases from the last 2 days, which are still inside the
+        48-hour refund window; falls back to all purchases if there are none.
+        """
+        recent = datetime.now() - timedelta(days=2)
+        results = self.db.execute_query(
+            "SELECT transaction_id, price FROM transaction WHERE transaction_time >= %s",
+            params=(recent,), fetch=True, fetch_all=True
+        )
+        if not results:
+            results = self.db.execute_query(
+                "SELECT transaction_id, price FROM transaction", fetch=True, fetch_all=True
+            )
         self._transactions_cache = [(r["transaction_id"], r["price"]) for r in results] if results else []
         self._cache_refresh_count = 0
         return self._transactions_cache
