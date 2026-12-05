@@ -102,7 +102,8 @@ def backfill(days: int = 90, seed: int = 42):
     DatabaseConnection.initialize_pool()
     ensure_schema(DatabaseConnection)
 
-    data = build_backfill(pd.read_csv("dataset/product_table.csv"), days=days, seed=seed)
+    from src.config.settings import PRODUCTS_CSV
+    data = build_backfill(pd.read_csv(PRODUCTS_CSV), days=days, seed=seed)
     counts = write_backfill(DatabaseConnection, data)
     manifest_path = save_manifest(data)
 

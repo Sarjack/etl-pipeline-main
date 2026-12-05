@@ -6,6 +6,7 @@ from pathlib import Path
 from mysql.connector import Error as MySQLError
 from src.pipeline.base import BasePipeline
 from src.utils.retry import retry
+from src.config.settings import INVALID_REFUND_CSV
 
 # A refund may only be requested within this long after the purchase
 REFUND_WINDOW = timedelta(hours=48)
@@ -30,7 +31,7 @@ class RefundPipeline(BasePipeline):
 
     def __init__(self, db=None, invalid_refund_path: str = None):
         super().__init__("refund_validation", db)
-        self._invalid_refund_path = invalid_refund_path or "invalid_refund_request/invalid_refund_data.csv"
+        self._invalid_refund_path = invalid_refund_path or INVALID_REFUND_CSV
         self._latest_ticket_time: Optional[datetime] = None
 
     def earliest_event_time(self) -> Optional[datetime]:

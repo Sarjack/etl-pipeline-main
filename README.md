@@ -39,6 +39,7 @@ etlpipeline-main/
 │       └── settings.py             # Environment config
 ├── data_generator/                 # Test data generators
 ├── analytics/                      # dbt project (DuckDB warehouse models + tests)
+├── dagster_home/                   # Dagster instance config (run history is stored here)
 ├── dashboard/
 │   └── index.html                  # Monitoring dashboard
 ├── dataset/
@@ -129,8 +130,9 @@ One command starts everything on Windows with XAMPP: MySQL, the API and the dash
 ```powershell
 .\start_demo.ps1 -Reset   # start MySQL + API, load 90 days of history, open the dashboard
 .\start_demo.ps1          # start without touching the data
+.\start_demo.ps1 -WithDagster  # also start Dagster: schedules and run history
 .\reset_demo.ps1          # back to the known starting point
-.\stop_demo.ps1           # stop the API (add -IncludeMySQL to stop MySQL too)
+.\stop_demo.ps1           # stop the API and Dagster (add -IncludeMySQL to stop MySQL too)
 ```
 
 The scripts use `venv\` and XAMPP at `C:\xampp` (change with `-XamppPath`). The reset is the same as:
@@ -198,6 +200,44 @@ import duckdb
 con = duckdb.connect("warehouse/analytics.duckdb", read_only=True)
 con.sql("select * from marts.fct_daily_signups order by signup_date desc limit 10").show()
 ```
+
+---
+
+## Orchestration (Dagster)
+
+[Dagster](https://dagster.io) runs the pipelines and the warehouse build on a schedule and keeps a history of every run.
+
+```powershell
+.\start_demo.ps1 -WithDagster    # MySQL + API + Dagster, opens http://127.0.0.1:3000
+```
+
+Or by hand, from the project folder:
+
+```powershell
+$env:DAGSTER_HOME = "$PWD\dagster_home"
+venv\Scripts\dagster dev -m src.orchestration.definitions
+```
+
+Everything is one graph of assets, from the shop's MySQL tables to the dbt marts:
+
+```
+shop tables ──> pipelines (signup_metrics, sales_metrics, refund_decisions)
+     │                │
+     └────────────────┴──> raw tables in DuckDB ──> dbt staging ──> intermediate ──> marts
+```
+
+| Job | Runs | Schedule |
+|-----|------|----------|
+| `pipelines_job` | The three ETL pipelines, incrementally | Every 5 minutes |
+| `warehouse_job` | DuckDB load, then dbt build and tests | :02 and :32 past each hour |
+| `refresh_all_job` | Both, in dependency order | On demand ("Materialize all" in the UI) |
+
+- Each pipeline run records its records processed, time window and watermark on the asset.
+- The dbt tests appear as checks on the models they test, so a failed reconciliation shows on the asset that failed.
+- Run history and schedule state are stored in `dagster_home/`, so they survive restarts. `dagster_home/dagster.yaml` allows only one run at a time per tag: runs that write to DuckDB (`duckdb=writer`) and runs of the pipelines (`etl=pipelines`) wait in the queue rather than overlap.
+- Schedules start switched on. Turn them off in the UI (Automation) to drive everything by hand.
+
+The dashboard's "Run" buttons and `python main.py run` still work alongside Dagster: runs are idempotent, so running the same pipeline twice does no harm.
 
 ---
 

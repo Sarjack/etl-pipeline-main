@@ -3,15 +3,18 @@
     Start everything the local demo needs: MySQL (XAMPP), the API and the dashboard.
 
 .EXAMPLE
-    .\start_demo.ps1            # start (keeps current data)
-    .\start_demo.ps1 -Reset     # start with a fresh 90-day history
-    .\start_demo.ps1 -NoBrowser # do not open the dashboard
+    .\start_demo.ps1               # start (keeps current data)
+    .\start_demo.ps1 -Reset        # start with a fresh 90-day history
+    .\start_demo.ps1 -WithDagster  # also start Dagster (schedules + run history)
+    .\start_demo.ps1 -NoBrowser    # do not open the browser
 #>
 param(
     [switch]$Reset,
+    [switch]$WithDagster,
     [switch]$NoBrowser,
     [string]$XamppPath = "C:\xampp",
-    [int]$ApiPort = 8000
+    [int]$ApiPort = 8000,
+    [int]$DagsterPort = 3000
 )
 
 $ErrorActionPreference = "Stop"
@@ -92,11 +95,53 @@ if (Test-Port $ApiPort) {
     Write-Host "API         started (logs in logs\api.log)"
 }
 
+# 4. Optional Dagster: schedules, asset graph and run history
+$dagsterUrl = "http://127.0.0.1:$DagsterPort"
+if ($WithDagster) {
+    if (Test-Port $DagsterPort) {
+        Write-Host "Dagster     already running on port $DagsterPort"
+    } else {
+        $dagster = Join-Path $root "venv\Scripts\dagster.exe"
+        if (-not (Test-Path $dagster)) { throw "Dagster not installed: venv\Scripts\pip install -r requirements.txt" }
+        # Run history and schedule state live in dagster_home (kept between restarts)
+        $env:DAGSTER_HOME = Join-Path $root "dagster_home"
+        $proc = Start-Process -FilePath $dagster -PassThru -WorkingDirectory $root -WindowStyle Hidden `
+            -ArgumentList "dev", "-m", "src.orchestration.definitions", "-h", "127.0.0.1", "-p", "$DagsterPort" `
+            -RedirectStandardOutput (Join-Path $logs "dagster.log") -RedirectStandardError (Join-Path $logs "dagster.err.log")
+        # dagster dev starts child processes; stop_demo.ps1 stops the whole tree from this id
+        Set-Content -Path (Join-Path $logs "dagster.pid") -Value $proc.Id
+        Wait-Until {
+            try { (Invoke-WebRequest "$dagsterUrl/server_info" -UseBasicParsing -TimeoutSec 2).StatusCode -eq 200 } catch { $false }
+        } "Dagster at $dagsterUrl" 120
+        Write-Host "Dagster     started (logs in logs\dagster.log)"
+    }
+    # The web page comes up even if the project code fails to load: ask Dagster
+    $query = '{ workspaceOrError { ... on Workspace { locationEntries { name loadStatus ' +
+             'locationOrLoadError { __typename ... on PythonError { message } } } } } }'
+    $body = @{ query = $query } | ConvertTo-Json
+    $entry = $null
+    Wait-Until {
+        $resp = Invoke-RestMethod "$dagsterUrl/graphql" -Method Post -ContentType "application/json" -Body $body
+        $script:entry = $resp.data.workspaceOrError.locationEntries | Select-Object -First 1
+        $script:entry -and $script:entry.loadStatus -eq "LOADED"
+    } "Dagster to load the project" 120
+    if ($entry.locationOrLoadError.__typename -eq "PythonError") {
+        Write-Warning "Dagster could not load the project: $($entry.locationOrLoadError.message)"
+        Write-Warning "Details in logs\dagster.log"
+    } else {
+        Write-Host "Dagster     project loaded, schedules running"
+    }
+}
+
 $health = Invoke-RestMethod "$apiUrl/health"
 Write-Host "Health      $($health.status), database $($health.database)"
 Write-Host ""
 Write-Host "Dashboard   $apiUrl/dashboard"
 Write-Host "API docs    $apiUrl/docs"
+if ($WithDagster) { Write-Host "Dagster     $dagsterUrl" }
 Write-Host "Stop with   .\stop_demo.ps1"
 
-if (-not $NoBrowser) { Start-Process "$apiUrl/dashboard" }
+if (-not $NoBrowser) {
+    Start-Process "$apiUrl/dashboard"
+    if ($WithDagster) { Start-Process "$dagsterUrl/asset-groups" }
+}
