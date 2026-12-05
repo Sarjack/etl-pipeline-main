@@ -53,6 +53,14 @@ class PipelineConfig:
 
 
 @dataclass
+class WarehouseConfig:
+    """DuckDB analytics warehouse configuration."""
+    path: str = str(
+        (Path(__file__).resolve().parents[2] / os.getenv("WAREHOUSE_PATH", "warehouse/analytics.duckdb")).resolve()
+    )
+
+
+@dataclass
 class LoggingConfig:
     """Logging configuration."""
     level: str = os.getenv("LOG_LEVEL", "INFO")
@@ -66,12 +74,14 @@ class Config:
     api: APIConfig = None
     pipeline: PipelineConfig = None
     logging: LoggingConfig = None
+    warehouse: WarehouseConfig = None
 
     def __post_init__(self):
         self.db = DatabaseConfig()
         self.api = APIConfig()
         self.pipeline = PipelineConfig()
         self.logging = LoggingConfig()
+        self.warehouse = WarehouseConfig()
 
 
 # Global config instance

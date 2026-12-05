@@ -1,0 +1,36 @@
+version: 2
+
+models:
+  - name: int_transactions_enriched
+    description: Purchases with product, brand, promotion flag and buyer attributes.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: category
+        description: Product category; Unknown when the product is not in the catalogue.
+        data_tests: [not_null]
+      - name: is_discounted
+        description: Paid less than list price (e.g. during a promotion).
+      - name: is_weekend
+        description: Purchased on Saturday or Sunday.
+
+  - name: int_refund_tickets_enriched
+    description: >
+      Refund tickets joined to the purchase they reference and to the refund
+      pipeline's decision. Tickets with a mistyped transaction ID have
+      transaction_found = false and no purchase or customer attributes.
+    columns:
+      - name: ticket_id
+        data_tests: [unique, not_null]
+      - name: hours_since_purchase
+        description: Time from purchase to ticket.
+      - name: claim_excess
+        description: Claimed amount minus price paid; above 0 means an inflated claim.
+      - name: ticket_seq_for_transaction
+        description: 1 for the first ticket on a purchase, 2 or more for repeat tickets.
+      - name: decision
+        description: accepted, rejected, or pending if the refund pipeline has not processed it yet.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["accepted", "rejected", "pending"]

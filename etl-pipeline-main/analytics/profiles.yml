@@ -1,0 +1,8 @@
+etl_analytics:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      # Set by `python main.py warehouse`; the default works when dbt is run from analytics/
+      path: "{{ env_var('DUCKDB_PATH', '../warehouse/analytics.duckdb') }}"
+      threads: 4

@@ -1,0 +1,70 @@
+version: 2
+
+models:
+  - name: stg_users
+    description: One row per user, with the acquisition channel normalised.
+    columns:
+      - name: user_id
+        data_tests: [unique, not_null]
+      - name: source_recorded
+        description: Source as stored by the shop ("Not Available" when tracking failed).
+      - name: channel
+        description: Acquisition channel; a missing source counts as Organic.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["Email", "Facebook", "Instagram", "LinkedIn", "Organic"]
+      - name: is_prime
+        description: Whether the user signed up for Prime.
+      - name: signed_up_at
+        data_tests: [not_null]
+
+  - name: stg_transactions
+    description: One row per purchase.
+    columns:
+      - name: transaction_id
+        data_tests: [unique, not_null]
+      - name: user_id
+        description: Buyer.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_users')
+                field: user_id
+      - name: purchased_at
+        data_tests: [not_null]
+      - name: price
+        description: Price paid (can be below list price during a promotion).
+        data_tests: [not_null]
+
+  - name: stg_products
+    description: Product catalogue with the brand derived from the product name.
+    columns:
+      - name: product_id
+        data_tests: [unique, not_null]
+      - name: brand
+        description: First word of the product name.
+
+  - name: stg_refund_tickets
+    description: One row per refund request. transaction_id may not match any purchase (mistyped IDs).
+    columns:
+      - name: ticket_id
+        data_tests: [unique, not_null]
+      - name: claimed_amount
+        description: Amount the customer asked to be refunded.
+      - name: raised_at
+        data_tests: [not_null]
+
+  - name: stg_refund_decisions
+    description: The refund pipeline's decision for each ticket it has processed.
+    columns:
+      - name: ticket_id
+        description: A ticket is either accepted or rejected, never both.
+        data_tests: [unique, not_null]
+      - name: decision
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["accepted", "rejected"]

@@ -64,3 +64,9 @@ logs/
 .DS_Store
 *.bak
 *.tmp
+
+# Analytics build output and local warehouse
+analytics/target/
+analytics/logs/
+/warehouse/
+/generated/
