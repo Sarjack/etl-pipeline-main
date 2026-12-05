@@ -8,13 +8,18 @@ from dotenv import load_dotenv
 # Project root: paths below are absolute so code works from any working
 # directory (e.g. Dagster runs each step in its own process)
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-PRODUCTS_CSV = str(PROJECT_ROOT / "dataset" / "product_table.csv")
-INVALID_REFUND_CSV = str(PROJECT_ROOT / "invalid_refund_request" / "invalid_refund_data.csv")
-BACKFILL_MANIFEST = str(PROJECT_ROOT / "generated" / "backfill_manifest.json")
 
-# Load .env file
+# Load .env first: it can set the paths below. Real environment variables win
+# (load_dotenv does not override them), which is how Docker configures the app.
 env_path = PROJECT_ROOT / ".env"
 load_dotenv(env_path)
+
+PRODUCTS_CSV = str(PROJECT_ROOT / "dataset" / "product_table.csv")
+# Everything the app writes (warehouse, model, rejected refunds, manifest) goes
+# under DATA_DIR: the project folder by default, a volume in Docker
+DATA_DIR = (PROJECT_ROOT / os.getenv("DATA_DIR", ".")).resolve()
+INVALID_REFUND_CSV = str(DATA_DIR / "invalid_refund_request" / "invalid_refund_data.csv")
+BACKFILL_MANIFEST = str(DATA_DIR / "generated" / "backfill_manifest.json")
 
 
 @dataclass
@@ -72,7 +77,7 @@ class AIConfig:
 class WarehouseConfig:
     """DuckDB analytics warehouse configuration."""
     path: str = str(
-        (PROJECT_ROOT / os.getenv("WAREHOUSE_PATH", "warehouse/analytics.duckdb")).resolve()
+        (DATA_DIR / os.getenv("WAREHOUSE_PATH", "warehouse/analytics.duckdb")).resolve()
     )
 
 

@@ -1,6 +1,7 @@
-# Dagster instance settings, used when DAGSTER_HOME points to this folder
-# (start_demo.ps1 -WithDagster sets it). Run history is stored here too, so it
-# survives restarts; everything except this file is ignored by git.
+# Dagster instance settings, used when DAGSTER_HOME points to this folder.
+# Run history is stored next to it, so it survives restarts; everything except
+# this file is ignored by git. In Docker, DAGSTER_HOME is in the appdata volume
+# and this file is copied there on every start (see docker-compose.yml).
 
 telemetry:
   enabled: false

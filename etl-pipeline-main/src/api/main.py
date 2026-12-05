@@ -52,6 +52,11 @@ async def startup_event():
     except Exception as e:
         logger.error(f"Failed to initialize database: {e}")
 
+    # Load the "Ask your data" model in the background so the first question is fast
+    import threading
+    from src.ai.ask import preload_model
+    threading.Thread(target=preload_model, name="ollama-preload", daemon=True).start()
+
 
 @app.on_event("shutdown")
 async def shutdown_event():

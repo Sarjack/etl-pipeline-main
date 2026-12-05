@@ -236,8 +236,23 @@ def ask_eval() -> bool:
     return True
 
 
-def demo_reset(confirmed: bool, days: int = 90, seed: int = 42):
-    """Reset, backfill history and process it: a known starting point for demos."""
+def demo_reset(confirmed: bool, days: int = 90, seed: int = 42, if_empty: bool = False):
+    """Reset, backfill history and process it: a known starting point for demos.
+
+    With if_empty, do nothing when the shop already has users (Docker runs
+    this on every start; only a fresh database gets the demo history).
+    """
+    if if_empty:
+        from src.pipeline.state import ensure_schema
+        from src.utils.database import DatabaseConnection
+
+        DatabaseConnection.initialize_pool()
+        ensure_schema(DatabaseConnection)
+        users = DatabaseConnection.execute_query("SELECT COUNT(*) AS n FROM users", fetch=True, fetch_all=False)
+        if users and users["n"]:
+            print(f"Database already has {users['n']} users: keeping it (no demo reset)")
+            return
+        confirmed = True
     reset(confirmed)
     backfill(days, seed)
     print()
@@ -315,6 +330,8 @@ Examples:
     demo_parser.add_argument("--yes", action="store_true", help="Confirm deleting all data")
     demo_parser.add_argument("--days", type=int, default=90, help="Days of history (default: 90)")
     demo_parser.add_argument("--seed", type=int, default=42, help="Random seed (default: 42)")
+    demo_parser.add_argument("--if-empty", action="store_true",
+                             help="Only if the database has no users yet (no --yes needed)")
 
     # Analytics warehouse
     wh_parser = subparsers.add_parser("warehouse", help="Load DuckDB and build the dbt models")
@@ -353,7 +370,7 @@ Examples:
     elif args.command == "reset":
         reset(args.yes)
     elif args.command == "demo-reset":
-        demo_reset(args.yes, args.days, args.seed)
+        demo_reset(args.yes, args.days, args.seed, args.if_empty)
     elif args.command == "warehouse":
         if not build_warehouse(args.skip_dbt, args.docs):
             sys.exit(1)
