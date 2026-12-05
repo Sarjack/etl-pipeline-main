@@ -24,8 +24,8 @@ etlpipeline-main/
 |   |   |-- pipeline_manager.py  # Pipeline orchestration
 |   |-- pipeline/            # ETL pipelines
 |   |   |-- base.py          # Abstract base pipeline
-|   |   |-- user_pipeline.py     # User signup summary
-|   |   |-- transaction_pipeline.py  # Transaction summary
+|   |   |-- user_pipeline.py     # User signup metrics
+|   |   |-- transaction_pipeline.py  # Sales metrics
 |   |   |-- refund_pipeline.py    # Refund validation
 |   |-- utils/               # Utilities
 |   |   |-- database.py      # Connection pooling
@@ -93,6 +93,8 @@ python main.py run user
 python main.py run transaction
 python main.py run refund
 python main.py run all
+python main.py run all --full-refresh   # reprocess all data
+python main.py run user -t 60           # reprocess the last 60 minutes
 
 # Generate test data
 python main.py generate --users 100 --transactions 25 --refunds 10
@@ -132,6 +134,7 @@ docker-compose down
 | API_HOST | 0.0.0.0 | API host |
 | API_PORT | 8000 | API port |
 | LOG_LEVEL | INFO | Logging level |
+| PIPELINE_BUCKET_MINUTES | 15 | Time bucket size for metrics |
 
 ## API Endpoints
 
@@ -148,10 +151,15 @@ docker-compose down
 ### Example API Calls
 
 ```bash
-# Run all pipelines
+# Run all pipelines (continues from the last run)
 curl -X POST http://localhost:8000/run-pipeline \
   -H "Content-Type: application/json" \
-  -d '{"pipeline": "all", "time_range_minutes": 5}'
+  -d '{"pipeline": "all"}'
+
+# Reprocess everything
+curl -X POST http://localhost:8000/run-pipeline \
+  -H "Content-Type: application/json" \
+  -d '{"pipeline": "all", "full_refresh": true}'
 
 # Run specific pipeline
 curl -X POST http://localhost:8000/run-pipeline \
@@ -167,20 +175,26 @@ curl http://localhost:8000/metrics
 
 ## ETL Pipelines
 
-### Pipeline 1: User Signup Summary
-- **Extract**: Users from last N minutes
-- **Transform**: Aggregate by source (Email, Facebook, Instagram, LinkedIn, Organic)
-- **Load**: Insert summary to `signup_summary` table
+### How runs work
+Runs are incremental: each pipeline stores how far it has processed in the `pipeline_watermark` table, and the next run continues from there. The first run processes all existing data. Loads overwrite (upsert) instead of inserting duplicates, so re-running is always safe.
 
-### Pipeline 2: Transaction Summary
-- **Extract**: Transactions from last N minutes
-- **Transform**: Aggregate by category and company
-- **Load**: Insert summary to `transaction_summary` table
+- Reprocess everything: `python main.py run all --full-refresh` or `{"full_refresh": true}`
+- Reprocess the last N minutes: `python main.py run all -t 60` or `{"time_range_minutes": 60}`
+
+### Pipeline 1: User Signup Metrics
+- **Extract**: Users who signed up since the last run
+- **Transform**: Count signups and Prime signups per time bucket (15 minutes by default, set with `PIPELINE_BUCKET_MINUTES`) and source; a missing source counts as Organic
+- **Load**: Upsert one row per (bucket, source) into `signup_metrics`
+
+### Pipeline 2: Sales Metrics
+- **Extract**: Transactions since the last run
+- **Transform**: Units sold and revenue per time bucket, by category and by brand (first word of the product name); products missing from the catalogue count as Unknown
+- **Load**: Upsert one row per (bucket, category or brand) into `sales_metrics`, so a new brand is just a new row
 
 ### Pipeline 3: Refund Validation
-- **Extract**: Refund requests + transactions (48h window)
-- **Transform**: Validate transaction ID, check duplicates
-- **Load**: Valid refunds to `valid_refund`, invalid to CSV
+- **Extract**: Refund tickets raised since the last run, and the transactions they refer to
+- **Transform**: Reject a ticket if its transaction does not exist or the ticket was raised more than 48 hours after the purchase, if the transaction was already refunded, or if another ticket in the same run claims it; tickets decided by an earlier run are skipped
+- **Load**: Accepted refunds to `valid_refund` (unique per ticket and per transaction), rejected ones appended to `invalid_refund_request/invalid_refund_data.csv`
 
 ## Database Schema
 
@@ -190,10 +204,11 @@ users (user_id, user_email, user_name, source, is_prime, signup_time)
 transaction (transaction_id, user_id, product_id, transaction_time, price)
 refund_detail (ticket_id, user_name, transaction_id, transaction_amount, ticket_raise_time)
 
--- Summary tables
-signup_summary (start_time, end_time, Email, Facebook, Instagram, LinkedIn, Organic, prime_from_*)
-transaction_summary (start_time, end_time, Air Conditioner, Microwave, ..., sales_from_*)
+-- Pipeline tables (created automatically on first run, see src/pipeline/state.py)
+signup_metrics (bucket_start, bucket_end, source, signups, prime_signups)
+sales_metrics (bucket_start, bucket_end, dimension, dimension_value, units, revenue)
 valid_refund (ticket_id, transaction_id, user_id, price, ticket_raise_time)
+pipeline_watermark (pipeline_name, last_processed_at)
 ```
 
 ## Configuration

@@ -15,6 +15,10 @@
 /*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
 /*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
 
+-- Source tables only. The pipeline creates its own tables (signup_metrics,
+-- sales_metrics, valid_refund, pipeline_watermark) on first run: see
+-- src/pipeline/state.py
+
 --
 -- Table structure for table `refund_detail`
 --
@@ -38,38 +42,6 @@ CREATE TABLE `refund_detail` (
 LOCK TABLES `refund_detail` WRITE;
 /*!40000 ALTER TABLE `refund_detail` DISABLE KEYS */;
 /*!40000 ALTER TABLE `refund_detail` ENABLE KEYS */;
-UNLOCK TABLES;
-
---
--- Table structure for table `signup_summary`
---
-
-DROP TABLE IF EXISTS `signup_summary`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `signup_summary` (
-  `start_time` datetime DEFAULT NULL,
-  `end_time` datetime DEFAULT NULL,
-  `Email` int DEFAULT NULL,
-  `Facebook` int DEFAULT NULL,
-  `Instagram` int DEFAULT NULL,
-  `LinkedIn` int DEFAULT NULL,
-  `Organic` int DEFAULT NULL,
-  `prime_from_Email` int DEFAULT NULL,
-  `prime_from_Facebook` int DEFAULT NULL,
-  `prime_from_Instagram` int DEFAULT NULL,
-  `prime_from_LinkedIn` int DEFAULT NULL,
-  `prime_from_Organic` int DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-
---
--- Dumping data for table `signup_summary`
---
-
-LOCK TABLES `signup_summary` WRITE;
-/*!40000 ALTER TABLE `signup_summary` DISABLE KEYS */;
-/*!40000 ALTER TABLE `signup_summary` ENABLE KEYS */;
 UNLOCK TABLES;
 
 --
@@ -98,42 +70,6 @@ LOCK TABLES `transaction` WRITE;
 UNLOCK TABLES;
 
 --
--- Table structure for table `transaction_summary`
---
-
-DROP TABLE IF EXISTS `transaction_summary`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `transaction_summary` (
-  `Air Conditioner` int DEFAULT NULL,
-  `Microwave` int DEFAULT NULL,
-  `Refrigrator` int DEFAULT NULL,
-  `LG` int DEFAULT NULL,
-  `Haier` int DEFAULT NULL,
-  `Samsung` int DEFAULT NULL,
-  `Whirlpool` int DEFAULT NULL,
-  `sales_from_Air Conditioner` int DEFAULT NULL,
-  `sales_from_Microwave` int DEFAULT NULL,
-  `sales_from_Refrigrator` int DEFAULT NULL,
-  `sales_from_LG` int DEFAULT NULL,
-  `sales_from_Haier` int DEFAULT NULL,
-  `sales_from_Samsung` int DEFAULT NULL,
-  `sales_from_Whirlpool` int DEFAULT NULL,
-  `start_time` datetime DEFAULT NULL,
-  `end_time` datetime DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-
---
--- Dumping data for table `transaction_summary`
---
-
-LOCK TABLES `transaction_summary` WRITE;
-/*!40000 ALTER TABLE `transaction_summary` DISABLE KEYS */;
-/*!40000 ALTER TABLE `transaction_summary` ENABLE KEYS */;
-UNLOCK TABLES;
-
---
 -- Table structure for table `users`
 --
 
@@ -159,30 +95,6 @@ LOCK TABLES `users` WRITE;
 /*!40000 ALTER TABLE `users` ENABLE KEYS */;
 UNLOCK TABLES;
 
---
--- Table structure for table `valid_refund`
---
-
-DROP TABLE IF EXISTS `valid_refund`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `valid_refund` (
-  `ticket_id` varchar(50) DEFAULT NULL,
-  `transaction_id` varchar(50) DEFAULT NULL,
-  `user_id` varchar(50) DEFAULT NULL,
-  `price` int DEFAULT NULL,
-  `ticket_raise_time` datetime DEFAULT NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-
---
--- Dumping data for table `valid_refund`
---
-
-LOCK TABLES `valid_refund` WRITE;
-/*!40000 ALTER TABLE `valid_refund` DISABLE KEYS */;
-/*!40000 ALTER TABLE `valid_refund` ENABLE KEYS */;
-UNLOCK TABLES;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

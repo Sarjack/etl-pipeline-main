@@ -1,18 +1,22 @@
-"""Transaction summary ETL pipeline."""
+"""Sales metrics ETL pipeline."""
 from datetime import datetime
-from typing import Dict, Any
 import pandas as pd
 from pathlib import Path
 from mysql.connector import Error as MySQLError
-from src.pipeline.base import BasePipeline
+from src.pipeline.base import BucketedPipeline
 from src.utils.retry import retry
 
+METRIC_COLUMNS = ["bucket_start", "bucket_end", "dimension", "dimension_value", "units", "revenue"]
 
-class TransactionPipeline(BasePipeline):
-    """Pipeline for processing transaction data."""
 
-    def __init__(self, db=None, products_table_path: str = None):
-        super().__init__("transaction", db)
+class TransactionPipeline(BucketedPipeline):
+    """Summarises units sold and revenue per time bucket, by category and by brand."""
+
+    source_table = "transaction"
+    time_column = "transaction_time"
+
+    def __init__(self, db=None, products_table_path: str = None, bucket_minutes: int = None):
+        super().__init__("transaction", db, bucket_minutes)
         self._products_table: pd.DataFrame = None
         self._products_table_path = products_table_path or "dataset/product_table.csv"
 
@@ -32,19 +36,11 @@ class TransactionPipeline(BasePipeline):
 
     @retry(max_attempts=3, delay=1.0, exceptions=(MySQLError,))
     def extract(self, start_time: datetime, end_time: datetime) -> pd.DataFrame:
-        """Extract transaction data from database.
-
-        Args:
-            start_time: Start of time range
-            end_time: End of time range
-
-        Returns:
-            DataFrame with transaction data
-        """
+        """Extract transactions made in [start_time, end_time]."""
         query = """
             SELECT transaction_id, user_id, product_id, transaction_time, price
             FROM transaction
-            WHERE transaction_time BETWEEN %s AND %s
+            WHERE transaction_time >= %s AND transaction_time <= %s
         """
         results = self.db.execute_query(
             query,
@@ -60,84 +56,69 @@ class TransactionPipeline(BasePipeline):
 
         return pd.DataFrame(results)
 
-    def transform(self, data: pd.DataFrame, start_time: datetime, end_time: datetime) -> Dict[str, Any]:
-        """Transform transaction data into summary format.
-
-        Args:
-            data: Raw transaction data
-            start_time: Start of time range
-            end_time: End of time range
+    def transform(self, data: pd.DataFrame, start_time: datetime, end_time: datetime) -> pd.DataFrame:
+        """Units sold and revenue per bucket, for each category and each brand.
 
         Returns:
-            Dictionary with summary data
+            Long-format rows: (bucket_start, bucket_end, dimension, dimension_value,
+            units, revenue) where dimension is "category" or "brand". A new
+            category or brand is simply a new row, no schema change needed.
         """
         if data.empty:
-            return {
-                "start_time": str(start_time),
-                "end_time": str(end_time)
-            }
+            return pd.DataFrame(columns=METRIC_COLUMNS)
 
-        # Merge with products table
-        merged = data.merge(self.products_table, on="product_id", how="left")
-
-        # Extract company from product name
-        merged["product_company"] = merged["product_name"].fillna("").apply(
-            lambda x: x.split()[0] if x else "Unknown"
+        data = self.add_buckets(data)
+        merged = data.merge(
+            self.products_table[["product_id", "product_name", "product_category"]],
+            on="product_id",
+            how="left"
         )
 
-        result = {}
+        # Brand is the first word of the product name; unknown products are kept
+        merged["category"] = merged["product_category"].fillna("Unknown")
+        merged["brand"] = merged["product_name"].fillna("").str.split().str[0].fillna("Unknown")
+        merged["price"] = pd.to_numeric(merged["price"]).fillna(0)
 
-        # Units sold by category
-        category_counts = merged.groupby("product_category")["transaction_id"].count()
-        for cat, count in category_counts.items():
-            result[cat] = int(count)
+        frames = []
+        for dimension in ("category", "brand"):
+            grouped = (
+                merged.groupby(["bucket_start", "bucket_end", dimension])
+                .agg(units=("transaction_id", "count"), revenue=("price", "sum"))
+                .reset_index()
+                .rename(columns={dimension: "dimension_value"})
+            )
+            grouped["dimension"] = dimension
+            frames.append(grouped)
 
-        # Units sold by company
-        company_counts = merged.groupby("product_company")["transaction_id"].count()
-        for company, count in company_counts.items():
-            result[company] = int(count)
-
-        # Sales by category
-        sales_by_category = merged.groupby("product_category")["price"].sum()
-        for cat, sales in sales_by_category.items():
-            result[f"sales_from_{cat}"] = float(sales)
-
-        # Sales by company
-        sales_by_company = merged.groupby("product_company")["price"].sum()
-        for company, sales in sales_by_company.items():
-            result[f"sales_from_{company}"] = float(sales)
-
-        result["start_time"] = str(start_time)
-        result["end_time"] = str(end_time)
-
-        return result
+        return pd.concat(frames, ignore_index=True)[METRIC_COLUMNS]
 
     @retry(max_attempts=3, delay=1.0, exceptions=(MySQLError,))
-    def load(self, data: Dict[str, Any]) -> int:
-        """Load transaction summary to database.
-
-        Args:
-            data: Summary dictionary
-
-        Returns:
-            Number of records loaded
-        """
-        if not data or len(data) <= 2:  # Only start_time and end_time
-            self.logger.info("No transaction data to load")
+    def load(self, data: pd.DataFrame) -> int:
+        """Upsert sales metrics; re-running a bucket overwrites its values."""
+        if data.empty:
+            self.logger.info("No transactions to load")
             return 0
 
-        # Build dynamic insert query
-        columns = list(data.keys())
-        # Escape column names with backticks for MySQL
-        escaped_columns = [f"`{col}`" if " " in col else col for col in columns]
-        placeholders = ["%s"] * len(columns)
-
-        query = f"""
-            INSERT INTO transaction_summary ({', '.join(escaped_columns)})
-            VALUES ({', '.join(placeholders)})
+        records = [
+            (
+                row.bucket_start.to_pydatetime(),
+                row.bucket_end.to_pydatetime(),
+                row.dimension,
+                row.dimension_value,
+                int(row.units),
+                int(row.revenue),
+            )
+            for row in data.itertuples(index=False)
+        ]
+        query = """
+            INSERT INTO sales_metrics
+                (bucket_start, bucket_end, dimension, dimension_value, units, revenue)
+            VALUES (%s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                bucket_end = VALUES(bucket_end),
+                units = VALUES(units),
+                revenue = VALUES(revenue)
         """
-
-        values = tuple(data.values())
-        self.db.execute_query(query, params=values, fetch=False)
-        self.logger.info("Transaction summary loaded to database")
-        return 1
+        self.db.execute_many(query, records)
+        self.logger.info(f"Upserted {len(records)} sales metric rows")
+        return len(records)

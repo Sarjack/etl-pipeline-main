@@ -328,7 +328,7 @@
                 const response = await fetch(`${API_URL}/run-pipeline`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ pipeline: pipeline, time_range_minutes: 5 })
+                    body: JSON.stringify({ pipeline: pipeline })
                 });
                 const data = await response.json();
                 
@@ -350,7 +350,7 @@
                 const response = await fetch(`${API_URL}/run-pipeline`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ pipeline: 'all', time_range_minutes: 5 })
+                    body: JSON.stringify({ pipeline: 'all' })
                 });
                 const data = await response.json();
                 
